@@ -1,0 +1,2 @@
+{"seq":0,"t_ns":1000000100000,"cols":80,"rows":24,"focus":"files","file":"","tc_id":0,"result":"","text":"indexing"}
+{"seq":1,"t_ns":1000000600000,"cols":80,"rows":24,"focus":"tests","file":"ecdsa_demo","tc_id":2,"result":"invalid","text":"tcId 2 long form encoding"}

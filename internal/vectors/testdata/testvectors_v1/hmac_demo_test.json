@@ -1,0 +1,10 @@
+{
+  "algorithm": "HMACSHA256",
+  "schema": "mac_test_schema_v1.json",
+  "numberOfTests": 1,
+  "header": "single string header",
+  "testGroups": [
+    {"type": "MacTest", "keySize": 128, "tagSize": 128,
+     "tests": [{"tcId": 1, "comment": "", "key": "000102", "msg": "", "tag": "aabbcc", "result": "valid"}]}
+  ]
+}

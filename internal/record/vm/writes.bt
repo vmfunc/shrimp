@@ -1,0 +1,13 @@
+// The ebpf layer: every write(2) the TUI makes to its terminal, as the
+// kernel receives it. One line per call:
+//   W <monotonic ns> <pid> <fd> <bytes asked> <payload, hex>
+// A payload shorter than <bytes asked> was cut at max_strlen.
+config = { max_strlen = 16384; }
+
+BEGIN { printf("READY %llu\n", nsecs); }
+
+tracepoint:syscalls:sys_enter_write
+/comm == "shrimp" && (args.fd == 1 || args.fd == 2)/
+{
+  printf("W %llu %d %d %d %rh\n", nsecs, pid, args.fd, args.count, buf(args.buf, args.count));
+}

@@ -1,0 +1,36 @@
+{
+  "algorithm": "ECDSA",
+  "schema": "ecdsa_verify_schema_v1.json",
+  "numberOfTests": 4,
+  "header": ["Demo vectors", "for tests."],
+  "notes": {
+    "BerEncodedSignature": {
+      "bugType": "BER_ENCODING",
+      "description": "Signature uses alternative BER encoding.",
+      "effect": "May allow malleability.",
+      "cves": ["CVE-2020-14966"]
+    },
+    "ValidSignature": {"bugType": "BASIC", "description": "A valid signature."},
+    "Legacy": "plain string note"
+  },
+  "testGroups": [
+    {
+      "type": "EcdsaVerify",
+      "publicKey": {"type": "EcPublicKey", "curve": "secp256r1", "keySize": 256},
+      "sha": "SHA-256",
+      "tests": [
+        {"tcId": 1, "comment": "pseudorandom signature", "flags": ["ValidSignature"], "msg": "4d7367", "sig": "3045022100b292", "result": "valid"},
+        {"tcId": 2, "comment": "long form encoding", "flags": ["BerEncodedSignature"], "msg": "313233", "sig": "308145deadbeef", "result": "invalid"}
+      ]
+    },
+    {
+      "type": "EcdsaVerify",
+      "publicKey": {"type": "EcPublicKey", "curve": "secp384r1", "keySize": 384},
+      "sha": "SHA-384",
+      "tests": [
+        {"tcId": 3, "comment": "edge case", "flags": ["ValidSignature", "Legacy"], "msg": "", "sig": "00", "result": "acceptable"},
+        {"tcId": 4, "comment": "empty", "flags": [], "msg": "", "sig": "", "result": "invalid"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+# Capture image for a released shrimp: built from the published module at
+# the same version, so no source tree is needed. Build context: a directory
+# holding capture.sh and writes.bt.
+FROM golang:1.26 AS build
+ARG VERSION
+RUN CGO_ENABLED=0 GOBIN=/out go install -tags nostore github.com/vmfunc/shrimp@${VERSION}
+
+FROM ghcr.io/charmbracelet/vhs:latest
+RUN apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends bpftrace \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/shrimp /usr/local/bin/shrimp
+COPY capture.sh writes.bt /capture/
+ENTRYPOINT ["bash", "/capture/capture.sh"]

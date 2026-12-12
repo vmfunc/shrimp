@@ -1,0 +1,73 @@
+name: release
+
+# Push a tag like v0.1.0 to publish a release with archives and checksums.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # DuckDB needs cgo; its Go bindings ship static libraries for these.
+          - { os: ubuntu-24.04,     goos: linux,   goarch: amd64, tags: "" }
+          - { os: ubuntu-24.04-arm, goos: linux,   goarch: arm64, tags: "" }
+          - { os: macos-15,         goos: darwin,  goarch: arm64, tags: "" }
+          - { os: macos-15,         goos: darwin,  goarch: amd64, tags: "", cc: "clang -arch x86_64" }
+          # Windows: browse and record; export and query need a cgo build.
+          - { os: ubuntu-24.04,     goos: windows, goarch: amd64, tags: nostore }
+          - { os: ubuntu-24.04,     goos: windows, goarch: arm64, tags: nostore }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: build
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: ${{ matrix.tags == 'nostore' && '0' || '1' }}
+          CC: ${{ matrix.cc }}
+        run: |
+          [ -n "$CC" ] || unset CC
+          name="shrimp_${GITHUB_REF_NAME#v}_${GOOS}_${GOARCH}"
+          exe=shrimp; [ "$GOOS" = windows ] && exe=shrimp.exe
+          mkdir -p "dist/$name"
+          go build -trimpath -tags "${{ matrix.tags }}" \
+            -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" -o "dist/$name/$exe" .
+          cp LICENSE README.md "dist/$name/"
+          cd dist
+          if [ "$GOOS" = windows ]; then zip -qr "$name.zip" "$name"; else tar -czf "$name.tar.gz" "$name"; fi
+      - name: smoke test
+        if: matrix.goos != 'windows' && matrix.cc == ''
+        shell: bash
+        run: ./dist/shrimp_*/shrimp version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*.*z*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: checksums
+        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes=$(awk -v v="${GITHUB_REF_NAME#v}" '$0 ~ "^## \\[?"v"\\]?" {on=1; next} /^## / && on {exit} on' CHANGELOG.md)
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes "${notes:-See CHANGELOG.md}"

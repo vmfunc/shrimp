@@ -1,0 +1,5 @@
+.git
+.github
+/shrimp
+*.duckdb
+recordings

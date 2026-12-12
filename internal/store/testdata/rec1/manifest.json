@@ -1,0 +1,3 @@
+{"id":"rec1","addr":"vm://colima/rec1","host":"vm://colima","started_ns":1797055268885312000,"framerate":20,
+ "layers":["app","vhs","ebpf"],"clock":{"wall_ns":1000000000000,"mono_ns":5000000000},
+ "versions":{"vhs":"vhs version v2.0.0"},"tape":"Sleep 1s\n"}

@@ -1,0 +1,4 @@
+/shrimp
+/recordings/
+*.duckdb
+*.duckdb.wal
