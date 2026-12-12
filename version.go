@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"runtime/debug"
+	"strings"
 )
 
 // version is set at release time with -ldflags "-X main.version=v1.2.3".
@@ -49,14 +50,23 @@ func versionString() string {
 	return fmt.Sprintf("shrimp %s, %s, %s", v, goVersion, db)
 }
 
-// releaseVersion is the module version this binary was released or
-// installed as, or "" for a development build.
+// releaseVersion is the version this binary was released or installed as,
+// or "" for a development build. A build inside a checkout also carries a
+// version (Go stamps a pseudo-version from the commit), but that commit may
+// exist nowhere else; such builds carry VCS settings, and module builds
+// (go install module@version) do not.
 func releaseVersion() string {
 	if version != "" {
 		return version
 	}
-	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
-		return info.Main.Version
+	info, ok := debug.ReadBuildInfo()
+	if !ok || info.Main.Version == "" || info.Main.Version == "(devel)" {
+		return ""
 	}
-	return ""
+	for _, s := range info.Settings {
+		if strings.HasPrefix(s.Key, "vcs") {
+			return ""
+		}
+	}
+	return info.Main.Version
 }

@@ -139,7 +139,11 @@ func Run(o Options) (string, *Manifest, error) {
 		err = runDocker(o, dir)
 	}
 	if err != nil {
-		return dir, nil, err
+		if captured(dir) {
+			return dir, nil, err // keep what was captured, to look at
+		}
+		os.RemoveAll(dir)
+		return "", nil, err
 	}
 	for _, v := range []string{"vhs", "bpftrace", "kernel"} {
 		if b, err := os.ReadFile(filepath.Join(dir, v+".version")); err == nil {
@@ -159,6 +163,16 @@ func Run(o Options) (string, *Manifest, error) {
 	}
 	b, _ := json.MarshalIndent(m, "", "  ")
 	return dir, m, os.WriteFile(filepath.Join(dir, "manifest.json"), append(b, '\n'), 0o644)
+}
+
+// captured reports whether a recording directory holds any layer.
+func captured(dir string) bool {
+	for _, l := range vmaddr.Layers {
+		if n, _ := LayerFiles(dir, l); n > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // LayerFiles reports how much of a layer a recording directory holds: app

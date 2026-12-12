@@ -86,3 +86,14 @@ func TestBuildCommand(t *testing.T) {
 		t.Errorf("cleanup left %s", ctx)
 	}
 }
+
+func TestRunCleansUpAfterFailure(t *testing.T) {
+	out := t.TempDir()
+	a, _ := vmaddr.Parse("vm://colima")
+	if _, _, err := Run(Options{Host: a, Out: out}); err == nil { // a development build without --src
+		t.Fatal("no error")
+	}
+	if left, _ := os.ReadDir(out); len(left) != 0 {
+		t.Errorf("a failed recording left %v", left)
+	}
+}
