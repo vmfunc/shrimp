@@ -48,11 +48,11 @@ func (m *Model) render() string {
 	var body []string
 	switch {
 	case m.indexing:
-		body = box("shrimp", []string{"", "  indexing vector files in " + m.dir + " …"}, m.w, bodyH, true)
+		body = box("shrimp", withShrimp([]string{"", "  indexing vector files in " + m.dir + " …"}, m.w-2, bodyH-2, m.frame), m.w, bodyH, true)
 	case m.err != nil:
 		body = box("error", append([]string{""}, indentAll(wrap(m.err.Error(), m.w-6))...), m.w, bodyH, true)
 	case m.mode == modeHelp:
-		body = box("keys", helpLines(), m.w, bodyH, true)
+		body = box("keys", withShrimp(helpLines(), m.w-2, bodyH-2, m.frame), m.w, bodyH, true)
 	case m.mode == modeFlags:
 		body = m.flagsBox(m.w, bodyH)
 	default:

@@ -27,6 +27,7 @@ type Tracer struct {
 	enc  *json.Encoder
 	seq  int
 	last string
+	text string
 }
 
 // NewTracer starts a trace at path.
@@ -43,7 +44,12 @@ func (t *Tracer) record(m *Model, content string) {
 		return
 	}
 	t.last = content
-	fr := Frame{Seq: t.seq, TNS: time.Now().UnixNano(), Cols: m.w, Rows: m.h, Focus: m.focus.String(), Text: ansi.Strip(content)}
+	text := ansi.Strip(content)
+	if m.animated() && text == t.text {
+		return // the shrimp only changed colour
+	}
+	t.text = text
+	fr := Frame{Seq: t.seq, TNS: time.Now().UnixNano(), Cols: m.w, Rows: m.h, Focus: m.focus.String(), Text: text}
 	if m.cur != nil {
 		fr.File = m.cur.Info.Name
 		if tc := m.selectedTest(); tc != nil {

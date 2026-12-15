@@ -90,6 +90,9 @@ type Model struct {
 	flagAt int
 	status string
 
+	frame   int  // shrimp animation frame
+	ticking bool // a shrimp tick is pending
+
 	w, h int
 }
 
@@ -109,10 +112,10 @@ func New(dir string, tracer *Tracer) *Model {
 // Init starts indexing the vector files.
 func (m *Model) Init() tea.Cmd {
 	dir := m.dir
-	return func() tea.Msg {
+	return tea.Batch(m.animate(), func() tea.Msg {
 		infos, err := vectors.Index(dir)
 		return indexedMsg{infos, err}
-	}
+	})
 }
 
 // Update handles one message.
@@ -126,6 +129,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.totalTests, m.totals = vectors.Totals(m.files)
 		m.applyFileFilter()
 		return m, m.selectFile()
+	case shrimpTickMsg:
+		m.ticking = false
+		if m.animated() {
+			m.frame++
+			return m, m.animate()
+		}
 	case loadTickMsg:
 		if msg.seq != m.loadSeq || m.loading == "" {
 			return m, nil
@@ -294,6 +303,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return tea.Quit
 	case "?":
 		m.mode = modeHelp
+		return m.animate()
 	case "tab":
 		m.focus = (m.focus + 1) % 3
 	case "shift+tab":
@@ -340,11 +350,13 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 			m.status = fmt.Sprintf("copied tcId %d as JSON", t.TcID)
 			return tea.SetClipboard(t.Raw.JSON())
 		}
+		m.status = "no test selected to copy"
 	case "Y":
 		if info := m.selectedInfo(); info != nil {
 			m.status = "copied " + info.Path
 			return tea.SetClipboard(info.Path)
 		}
+		m.status = "no file selected to copy"
 	default:
 		return m.move(s)
 	}
@@ -419,6 +431,15 @@ func (m *Model) move(s string) tea.Cmd {
 }
 
 func (m *Model) keyFilter(k tea.KeyPressMsg) tea.Cmd {
+	if k.Mod&tea.ModAlt != 0 {
+		// Esc and then a key, typed fast, arrive as alt+key: clear the
+		// filter as esc does, then act on the key.
+		m.mode = modeNormal
+		m.input = ""
+		cmd := m.applyInput()
+		k.Mod &^= tea.ModAlt
+		return tea.Batch(cmd, m.key(k))
+	}
 	switch s := k.String(); s {
 	case "enter":
 		m.mode = modeNormal

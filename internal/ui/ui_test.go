@@ -39,6 +39,7 @@ func (a *app) run(cmd tea.Cmd) {
 	}
 	switch msg := cmd().(type) {
 	case tea.QuitMsg, nil:
+	case shrimpTickMsg: // the animation re-arms itself; tests send ticks by hand
 	case tea.BatchMsg:
 		for _, c := range msg {
 			a.run(c)
@@ -310,4 +311,52 @@ func TestRealScreens(t *testing.T) {
 		a.checkGeometry()
 		a.keys("g h j")
 	}
+}
+
+func TestShrimp(t *testing.T) {
+	a := start(t, fixtures, 140, 34)
+	a.keys("?")
+	a.want("<{{{___.'", "===(o)~~", "this help")
+	a.checkGeometry()
+	before := a.m.render()
+	if _, cmd := a.m.Update(shrimpTickMsg{}); cmd == nil {
+		t.Fatal("the shrimp stopped while the help was open")
+	}
+	after := a.m.render()
+	if before == after || ansi.Strip(before) != ansi.Strip(after) {
+		t.Fatal("a tick must change the shrimp's colours and nothing else")
+	}
+
+	// Under the keys when there is no room beside them, and gone when there is none at all.
+	a = start(t, fixtures, 90, 40)
+	a.keys("?")
+	a.want("<{{{___.'")
+	a.checkGeometry()
+	a = start(t, fixtures, 60, 20)
+	a.keys("?")
+	a.wantNot("<{{{___.'")
+
+	// Closing the help ends the animation.
+	a.keys("x")
+	if _, cmd := a.m.Update(shrimpTickMsg{}); cmd != nil {
+		t.Fatal("the shrimp keeps ticking after the help closed")
+	}
+}
+
+// What the persona recordings turned up.
+func TestPersonaFindings(t *testing.T) {
+	// Esc and then "?", typed fast, arrive as alt+?: leave the filter, open the help.
+	a := start(t, fixtures, 120, 30)
+	a.keys("/").typ("ecdsa")
+	a.send(tea.KeyPressMsg{Code: '?', Text: "?", Mod: tea.ModAlt})
+	a.want("any key to close", "this help")
+	a.keys("x")
+	a.want("hmac_demo")
+	a.wantNot("ecdsa?")
+
+	// Copying with nothing selected says so.
+	a.keys("/").typ("zzzz").keys("enter y")
+	a.want("no test selected to copy")
+	a.keys("Y")
+	a.want("no file selected to copy")
 }

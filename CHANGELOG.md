@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+- An animated shrimp on the help and indexing screens, in colours that travel
+  along its body. It animates only while one of those screens is open.
+- Esc and then a key, typed fast, no longer types the key into the filter: the
+  filter clears and the key acts.
+- `y` and `Y` say so when there is nothing selected to copy.
+
 ## [0.1.0] - 2026-12-14
 
 First release.
