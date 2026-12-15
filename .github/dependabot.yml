@@ -8,3 +8,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  - package-ecosystem: docker
+    directories:
+      - /internal/record/vm
+      - /internal/llm/vm
+    schedule:
+      interval: weekly

@@ -4,6 +4,7 @@
 
 ### Security
 
+- The base images of the capture and opencode images are pinned by digest.
 - The instance part of a vm:// address is now held to a plain name, so it
   cannot be read as an option by docker, colima or ssh.
 - The export key could appear in an error message when it held a backslash,

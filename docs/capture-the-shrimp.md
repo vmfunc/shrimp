@@ -116,8 +116,8 @@ A review with the Trail of Bits skills (`audit-context-building`,
 | deeply nested JSON exhausted memory | fixed |
 | a frame proof alone verifies against its own root | by design; `verify` now says so and takes a trusted address |
 | the ebpf layer cannot say which process wrote | by design; documented |
-| container images are taken by tag, not by digest | open |
-| the instance label of a `vm://` address is not validated | open; it reaches only argument lists |
+| container images are taken by tag, not by digest | fixed: base images pinned by digest; packages installed inside them (apt, npm) are still fetched at build time |
+| the instance label of a `vm://` address is not validated | fixed |
 
 Not done in that review: semgrep, CodeQL, fuzzing, and anything that needs a
 running container. Constant-time behaviour is not judged by vectors and would
