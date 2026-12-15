@@ -1,6 +1,6 @@
 # Capture image: the TUI, VHS to drive and render it, bpftrace to watch its
 # writes from the kernel. Build context: the shrimp source tree.
-FROM golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS build
+FROM golang:1.27@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 WORKDIR /src
 COPY . .
 # nostore leaves out DuckDB (cgo): the capture side only needs the TUI.
