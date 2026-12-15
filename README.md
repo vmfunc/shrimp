@@ -40,6 +40,8 @@ Beyond browsing, shrimp can:
 ╰─────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
 ```
 
+![The help screen, with the shrimp changing colour](docs/shrimp.gif)
+
 ## Install
 
 Prebuilt archives for Linux, macOS and Windows are on the
@@ -134,6 +136,37 @@ remote API, `boxxy serve`:
    define one.
 3. The capture runs with docker over ssh to the guest (`--guest-ssh`,
    default `192.168.64.2`).
+
+## Proofs
+
+Every recording has a `proof://` address: the root of a Merkle tree over its
+manifest and every frame of every layer. `record` prints it. Change one byte of
+the recording and the address changes.
+
+```sh
+shrimp prove vm://colima/20261215t071859-89d2
+# proof://8d75d57e7a15cb2127f17bda41b7868a283e219176a521d850902c9ce3c42102
+
+shrimp verify proof://8d75d5…2102 vm://colima/20261215t071859-89d2
+```
+
+A frame has one too, `proof://<root>/<layer>/<seq>`, with the same layer and
+number as its `vm://` address. `prove` on a frame writes a small JSON proof
+that the frame belongs to the recording; `verify` checks that file alone,
+without the recording:
+
+```sh
+shrimp prove vm://colima/20261215t071859-89d2/vhs/70 > frame.json
+shrimp verify frame.json
+```
+
+The leaves are `manifest.json`, each line of `app.jsonl`, each rendered frame
+(the text PNG followed by the cursor PNG; `vhs/0` is `frame-text-00001.png`)
+and each `W` line of `ebpf.txt`. The tree is the one of RFC 6962, with each
+leaf's name hashed in.
+
+A `proof://` address pins what was recorded. It does not show that the
+recording is honest: whoever made it could have recorded anything.
 
 ## Export and query
 

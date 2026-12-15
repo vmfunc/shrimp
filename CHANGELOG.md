@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- `proof://` addresses: `shrimp prove` gives a recording the root of a Merkle
+  tree over all its frames, and a standalone proof for one frame; `shrimp
+  verify` checks both. `record` prints the address.
 - An animated shrimp on the help and indexing screens, in colours that travel
   along its body. It animates only while one of those screens is open.
 - Esc and then a key, typed fast, no longer types the key into the filter: the

@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/vmfunc/shrimp/internal/boxxy"
+	"github.com/vmfunc/shrimp/internal/proof"
 	"github.com/vmfunc/shrimp/internal/record"
 	"github.com/vmfunc/shrimp/internal/store"
 	"github.com/vmfunc/shrimp/internal/ui"
@@ -24,6 +25,8 @@ usage: shrimp [flags] [dir]                     browse the vectors
        shrimp export [flags] [dir]              vectors and recordings into an encrypted DuckDB file
        shrimp query [flags] db [sql|vm://addr]  query that file, with rvbbit semantic SQL loaded
        shrimp llm up|down|opencode|url          local models and opencode on a VM, for free tokens
+       shrimp prove vm://addr                   a recording's proof:// address, or a proof of one frame
+       shrimp verify proof://root vm://addr     check a recording against its proof:// address
 
 Each command takes -h. shrimp version prints the version.
 
@@ -52,6 +55,10 @@ func run() error {
 			return cmdQuery(os.Args[2:])
 		case "llm":
 			return cmdLLM(os.Args[2:])
+		case "prove":
+			return cmdProve(os.Args[2:])
+		case "verify":
+			return cmdVerify(os.Args[2:])
 		case "version", "--version", "-version", "-v":
 			fmt.Println(versionString())
 			return nil
@@ -163,6 +170,9 @@ func cmdRecord(args []string) error {
 		return err
 	}
 	fmt.Printf("%s\n  %s\n", m.Addr, rec)
+	if leaves, err := proof.Leaves(rec); err == nil {
+		fmt.Printf("  %s%s\n", proof.Scheme, proof.Root(leaves))
+	}
 	for _, l := range m.Layers {
 		n, _ := record.LayerFiles(rec, l)
 		fmt.Printf("  %-5s %d frames\n", l, n)

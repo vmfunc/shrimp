@@ -316,7 +316,7 @@ func TestRealScreens(t *testing.T) {
 func TestShrimp(t *testing.T) {
 	a := start(t, fixtures, 140, 34)
 	a.keys("?")
-	a.want("<{{{___.'", "===(o)~~", "this help")
+	a.want("<{{{_.-'", "====<__", "this help")
 	a.checkGeometry()
 	before := a.m.render()
 	if _, cmd := a.m.Update(shrimpTickMsg{}); cmd == nil {
@@ -330,11 +330,11 @@ func TestShrimp(t *testing.T) {
 	// Under the keys when there is no room beside them, and gone when there is none at all.
 	a = start(t, fixtures, 90, 40)
 	a.keys("?")
-	a.want("<{{{___.'")
+	a.want("<{{{_.-'")
 	a.checkGeometry()
 	a = start(t, fixtures, 60, 20)
 	a.keys("?")
-	a.wantNot("<{{{___.'")
+	a.wantNot("<{{{_.-'")
 
 	// Closing the help ends the animation.
 	a.keys("x")

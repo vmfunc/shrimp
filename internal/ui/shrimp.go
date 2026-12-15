@@ -12,21 +12,33 @@ import (
 
 // The shrimp on the help and indexing screens. It is drawn only there, so
 // the animation costs nothing while browsing.
-var shrimpArt = []string{
-	`  \            .-~~~~-.._      `,
-	`   \   \    .-'  /  /  / '-.   `,
-	`    \   \  /  /  |  |  |  \ \  `,
-	`  ===(o)~~|  |   |  |  |  | |  `,
-	`    /   /  \  \  |  |  /  / /  `,
-	`   /   /    '-.__\__\_/_.-'/   `,
-	`  /                  _.-' /    `,
-	`                 <{{{___.'     `,
-}
-
-const (
-	shrimpW    = 31
-	shrimpTick = 80 * time.Millisecond
+var shrimpArt = pad(
+	`  \   \         __..---..__`,
+	`   \   \    _.-'  |  |  |  '-._`,
+	`    \   \.-' o    |  |  |  \   '.`,
+	`  ====<__    _  __|__|__|   \    \`,
+	`     /  /'-./|./|./|./  '.   |   |`,
+	`    /  /    ' ' ' '       \  /  /`,
+	`   /                   _.-'.'  /`,
+	`                     <{{{_.-'`,
 )
+
+// shrimpW is the width of the art, with a cell of margin on the right.
+var shrimpW = len(shrimpArt[0])
+
+const shrimpTick = 80 * time.Millisecond
+
+// pad makes every row as wide as the widest, plus one.
+func pad(rows ...string) []string {
+	w := 0
+	for _, r := range rows {
+		w = max(w, len(r))
+	}
+	for i, r := range rows {
+		rows[i] = r + strings.Repeat(" ", w+1-len(r))
+	}
+	return rows
+}
 
 type shrimpTickMsg struct{}
 
@@ -63,7 +75,7 @@ func shrimp(frame int) []string {
 			if hue < 0 {
 				hue += 360
 			}
-			glow := 0.60 + 0.14*math.Sin(float64(frame)/5-float64(x)/6)
+			glow := 0.68 + 0.10*math.Sin(float64(frame)/5-float64(x)/6)
 			b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(hsl(hue, 1, glow))).Render(string(r)))
 		}
 		out[y] = b.String()
