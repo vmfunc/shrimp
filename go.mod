@@ -8,7 +8,7 @@ require (
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	golang.org/x/sys v0.51.0
-	golang.org/x/term v0.40.0
+	golang.org/x/term v0.49.0
 )
 
 require (
