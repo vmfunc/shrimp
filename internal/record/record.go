@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/vmfunc/shrimp/internal/boxxy"
+	"github.com/vmfunc/shrimp/internal/safefile"
 	"github.com/vmfunc/shrimp/internal/vmaddr"
 )
 
@@ -96,25 +98,62 @@ func NewID() string {
 
 // tape is the full VHS tape for a recording whose files live under rec and
 // whose TUI is started with launch.
-func tape(rec, launch, body string) string {
-	return fmt.Sprintf(`Output "%[1]s/session.gif"
-Output "%[1]s/frames/"
+func tape(rec, launch, body string) (string, error) {
+	var q [4]string
+	for i, s := range []string{rec + "/session.gif", rec + "/frames/", rec + "/app.jsonl", launch} {
+		var err error
+		if q[i], err = vhsString(s); err != nil {
+			return "", err
+		}
+	}
+	return fmt.Sprintf(`Output %s
+Output %s
 Set Shell "bash"
 Set FontSize 14
 Set Width 1400
 Set Height 800
-Set Framerate %[2]d
-Env SHRIMP_TRACE "%[1]s/app.jsonl"
+Set Framerate %d
+Env SHRIMP_TRACE %s
 Hide
-Type "%[3]s"
+Type %s
 Enter
 Sleep 2s
 Show
-%[4]s
+%s
 Hide
 Type "q"
 Sleep 500ms
-`, rec, Framerate, launch, strings.TrimRight(body, "\n"))
+`, q[0], q[1], Framerate, q[2], q[3], strings.TrimRight(body, "\n")), nil
+}
+
+// vhsString quotes s as a string in a tape. VHS strings have three quote
+// characters and no escapes, so one of the three must be absent from s.
+func vhsString(s string) (string, error) {
+	if strings.ContainsAny(s, "\r\n") {
+		return "", fmt.Errorf("%q has a line break in it and cannot go in a tape", s)
+	}
+	for _, q := range []string{`"`, "`", "'"} {
+		if !strings.Contains(s, q) {
+			return q + s + q, nil
+		}
+	}
+	return "", fmt.Errorf("%q has all three kinds of quote in it and cannot go in a tape", s)
+}
+
+// shellWord quotes s as one word for the shell the tape types into. A path
+// with a space, a $ or a quote in it must reach shrimp as it is, not be read
+// by bash.
+func shellWord(s string) string {
+	plain := s != ""
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_./:@%+=,-", r)) {
+			plain = false
+		}
+	}
+	if plain {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // Run makes one recording and returns its directory and manifest.
@@ -137,6 +176,14 @@ func Run(o Options) (string, *Manifest, error) {
 		err = runLocal(o, dir)
 	default:
 		err = runDocker(o, dir)
+	}
+	// What comes back from the capture is files and directories. A link
+	// among them could point anywhere on this machine: remove it before
+	// anything here reads or writes through it.
+	if removed, serr := safefile.Scrub(dir); serr != nil {
+		err = errors.Join(err, serr)
+	} else if len(removed) > 0 {
+		err = errors.Join(err, fmt.Errorf("the capture left %d links or special files, which is not what a recording holds; removed %s", len(removed), strings.Join(removed, ", ")))
 	}
 	if err != nil {
 		if captured(dir) {
@@ -226,8 +273,12 @@ func runLocal(o Options, dir string) error {
 	if err != nil {
 		return err
 	}
+	text, err := tape(abs, shellWord(self)+" --no-clone "+shellWord(vec), o.Tape)
+	if err != nil {
+		return err
+	}
 	tapePath := filepath.Join(abs, "session.tape")
-	if err := os.WriteFile(tapePath, []byte(tape(abs, self+" --no-clone "+vec, o.Tape)), 0o644); err != nil {
+	if err := os.WriteFile(tapePath, []byte(text), 0o644); err != nil {
 		return err
 	}
 	if out, err := exec.Command("vhs", "--version").Output(); err == nil {
@@ -311,7 +362,19 @@ func runDocker(o Options, dir string) error {
 	if err := passthrough(build); err != nil {
 		return fmt.Errorf("building the capture image: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "session.tape"), []byte(tape("/rec", "shrimp --no-clone /vectors", o.Tape)), 0o644); err != nil {
+	text, err := tape("/rec", "shrimp --no-clone /vectors", o.Tape)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "session.tape"), []byte(text), 0o644); err != nil {
+		return err
+	}
+	// Absolute, so that no path can pass for an option of docker cp.
+	vectors, err := filepath.Abs(o.Vectors)
+	if err != nil {
+		return err
+	}
+	if dir, err = filepath.Abs(dir); err != nil {
 		return err
 	}
 	name := "shrimp-rec-" + filepath.Base(dir)
@@ -324,7 +387,7 @@ func runDocker(o Options, dir string) error {
 	}
 	defer func() { _ = docker("rm", "-f", name).Run() }()
 	// docker cp rather than bind mounts: the VM may not share these paths.
-	if err := passthrough(docker("cp", o.Vectors, name+":/vectors")); err != nil {
+	if err := passthrough(docker("cp", vectors, name+":/vectors")); err != nil {
 		return err
 	}
 	if err := passthrough(docker("cp", dir, name+":/rec")); err != nil {

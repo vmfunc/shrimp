@@ -40,7 +40,7 @@ Beyond browsing, shrimp can:
 ╰─────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
 ```
 
-![The help screen, with the shrimp changing colour](docs/shrimp.gif)
+![The help screen and its tank](docs/shrimp.gif)
 
 ## Install
 
@@ -87,6 +87,14 @@ shrimp looks for the vectors in this order:
 | `?` | help |
 
 Below 90 columns only the focused pane is shown.
+
+The help screen has a tank with a shrimp in it, the same tank shows for a
+moment at startup, a pane's title shimmers when it gets the focus, and status
+messages glint. Nothing animates unless something is moving, and a key never
+waits for an animation. `SHRIMP_MOTION=off` turns all of it off.
+
+Vector files can hold any bytes. Whatever they contain, the only control
+sequences shrimp passes to your terminal are colour and style.
 
 ## Record
 
@@ -140,30 +148,47 @@ remote API, `boxxy serve`:
 ## Proofs
 
 Every recording has a `proof://` address: the root of a Merkle tree over its
-manifest and every frame of every layer. `record` prints it. Change one byte of
-the recording and the address changes.
+manifest, every frame of every layer, and every other file in its directory.
+`record` prints it. Change one byte of the recording and the address changes.
 
 ```sh
-shrimp prove vm://colima/20261215t071859-89d2
-# proof://8d75d57e7a15cb2127f17bda41b7868a283e219176a521d850902c9ce3c42102
+shrimp prove vm://colima/20261215t073853-5564
+# proof://90c2d56a92ddb2d8896ca07af500bf2557f4186c6b17af0b15345faafd58024e
 
-shrimp verify proof://8d75d5…2102 vm://colima/20261215t071859-89d2
+shrimp verify proof://90c2d56a…024e vm://colima/20261215t073853-5564
 ```
 
 A frame has one too, `proof://<root>/<layer>/<seq>`, with the same layer and
 number as its `vm://` address. `prove` on a frame writes a small JSON proof
-that the frame belongs to the recording; `verify` checks that file alone,
-without the recording:
+that the frame belongs to the recording. `verify` checks that file alone,
+without the recording, and checks the frame's own file against it if you pass
+one:
 
 ```sh
-shrimp prove vm://colima/20261215t071859-89d2/vhs/70 > frame.json
-shrimp verify frame.json
+shrimp prove vm://colima/20261215t073853-5564/vhs/86 > frame.json
+shrimp verify frame.json frame-text-00087.png
 ```
 
-The leaves are `manifest.json`, each line of `app.jsonl`, each rendered frame
-(the text PNG followed by the cursor PNG; `vhs/0` is `frame-text-00001.png`)
-and each `W` line of `ebpf.txt`. The tree is the one of RFC 6962, with each
-leaf's name hashed in.
+The leaves are `manifest.json`, each line of `app.jsonl`, each text frame, each
+cursor frame, each `W` line of `ebpf.txt`, and then every other file in the
+recording's directory, whole: the GIF, the tape, and `app.jsonl` and `ebpf.txt`
+again. So every byte of the directory is under the root, and a file added to it
+changes the address. A leaf is one whole file or one whole line, so the
+`sha256` in a frame proof is what `sha256sum` prints for it. VHS numbers its
+files from 1 and addresses count from 0: `vhs/86` is `frame-text-00087.png`.
+Leaves without a `vm://` address are named with `--leaf`: `cursor/86`,
+`manifest`, `file/session.gif`.
+
+A frame proof names its own root, so `verify frame.json` alone shows only that
+the file is consistent. Add the `proof://` address you trust to check against
+it:
+
+```sh
+shrimp verify frame.json frame-text-00087.png proof://90c2d56a…024e
+```
+
+The tree is the one of RFC 6962, with each leaf's name hashed in, and the root
+also commits to the number of leaves.
 
 A `proof://` address pins what was recorded. It does not show that the
 recording is honest: whoever made it could have recorded anything.
@@ -220,6 +245,9 @@ reasoning off into the switch ollama reads. Without that, thinking models
 answer with nothing. Decisions (`rvbbit.truth`, `choose`, trees) need a
 gateway that serves `/api/alpha/decisions`, which local servers do not.
 
+The bridge does not pass on the gateway key that rvbbit puts on its requests.
+If the server wants a key of its own, set `SHRIMP_LLM_KEY`.
+
 ### Local models on a VM
 
 ```sh
@@ -229,6 +257,17 @@ shrimp llm opencode --on vm://colima -- run "what does the InvalidSignature flag
 
 `llm opencode` runs [opencode](https://opencode.ai), the npm package
 `opencode-ai`, on the VM, configured to use only that model.
+
+## Examples
+
+[`examples/noise-chachapoly`](examples/noise-chachapoly) plants five faults in
+ChaCha20-Poly1305, runs Wycheproof's vectors against each, and then runs
+Noise_XX and Noise_XK handshakes on top to show what each fault becomes: forged
+handshake payloads, sessions that fail against every correct peer, or a rare
+dropped message. Two faults pass all 325 of Wycheproof's vectors. The example
+crafts five new vectors that catch one of them; the other is still loose.
+[Capture the Shrimp](docs/capture-the-shrimp.md) is a draft of a program built
+on that: find faults the vectors miss, and write the vectors that catch them.
 
 ## Network and privacy
 
@@ -260,6 +299,10 @@ internal/record     capture orchestration; vm/ holds the capture image
 internal/boxxy      client for boxxy's remote API
 internal/store      the encrypted DuckDB export and queries (left out by -tags nostore)
 internal/llm        local-model bridge for rvbbit; ollama and opencode on a VM
+internal/proof      proof:// addresses: the Merkle tree over a recording
+internal/term       keeps escape sequences from files away from the terminal
+internal/safefile   reads recordings without following links
+examples/           a module of its own; see Examples
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).

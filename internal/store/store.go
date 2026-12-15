@@ -23,6 +23,7 @@ import (
 	duckdb "github.com/duckdb/duckdb-go/v2"
 
 	"github.com/vmfunc/shrimp/internal/record"
+	"github.com/vmfunc/shrimp/internal/safefile"
 	"github.com/vmfunc/shrimp/internal/ui"
 	"github.com/vmfunc/shrimp/internal/vectors"
 	"github.com/vmfunc/shrimp/internal/vmaddr"
@@ -45,6 +46,39 @@ type DB struct {
 
 func lit(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
+// keyLiteral writes a key as a SQL string with every byte as \xNN. DuckDB
+// reads the key as a blob: written plainly, a key with a backslash is
+// reinterpreted, one with a non-ASCII character is refused, and in both
+// cases the error message quotes the key. Escaped, any bytes are a key and
+// none of them is ever parsed. A plain ASCII key gives the same blob either
+// way, so files made the old way still open.
+func keyLiteral(key string) string {
+	var b strings.Builder
+	b.Grow(4*len(key) + 2)
+	b.WriteByte('\'')
+	for i := 0; i < len(key); i++ {
+		fmt.Fprintf(&b, "\\x%02X", key[i])
+	}
+	b.WriteByte('\'')
+	return b.String()
+}
+
+// attachError says why a file did not open, without the statement that was
+// run and without the key, in whatever form DuckDB might quote it.
+func attachError(err error, key string) string {
+	msg := strings.TrimPrefix(err.Error(), "Invalid Input Error: ")
+	if i := strings.Index(msg, "\nLINE "); i >= 0 {
+		msg = msg[:i] // the parser quotes the statement from here on
+	}
+	for _, form := range []string{keyLiteral(key), strings.Trim(keyLiteral(key), "'"), lit(key)} {
+		msg = strings.ReplaceAll(msg, form, "<key>")
+	}
+	if len(key) >= 4 {
+		msg = strings.ReplaceAll(msg, key, "<key>")
+	}
+	return strings.TrimSpace(msg)
+}
+
 // open attaches the file at path under its encryption key.
 func open(path, key string, readOnly bool) (*DB, error) {
 	if key == "" {
@@ -60,14 +94,13 @@ func open(path, key string, readOnly bool) (*DB, error) {
 		return nil, err
 	}
 	d := &DB{db, conn}
-	opts := "ENCRYPTION_KEY " + lit(key)
+	opts := "ENCRYPTION_KEY " + keyLiteral(key)
 	if readOnly {
 		opts += ", READ_ONLY"
 	}
 	if err := d.Exec("ATTACH " + lit(path) + " AS " + catalog + " (" + opts + ")"); err != nil {
 		d.Close()
-		// The statement holds the key: report the cause without it.
-		return nil, fmt.Errorf("%s: %s", path, strings.TrimPrefix(err.Error(), "Invalid Input Error: "))
+		return nil, fmt.Errorf("%s: %s", path, attachError(err, key))
 	}
 	if err := d.Exec("USE " + catalog); err != nil {
 		d.Close()
@@ -263,7 +296,7 @@ type frame struct {
 }
 
 func (d *DB) recording(dir string, sum *Summary) error {
-	b, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	b, err := safefile.Read(filepath.Join(dir, "manifest.json"))
 	if err != nil {
 		return fmt.Errorf("not a recording: %w", err)
 	}
@@ -274,6 +307,14 @@ func (d *DB) recording(dir string, sum *Summary) error {
 	rec, err := vmaddr.Parse(m.Addr)
 	if err != nil {
 		return err
+	}
+	// The directory's name is how prove and verify find a recording. A
+	// manifest that claims another name would export under an address whose
+	// proof is of something else.
+	if abs, err := filepath.Abs(dir); err != nil {
+		return err
+	} else if name := filepath.Base(abs); rec.Kind() != "recording" || rec.Recording != m.ID || name != m.ID {
+		return fmt.Errorf("%s: the manifest is of recording %q at %s, not of this directory", dir, m.ID, m.Addr)
 	}
 	versions, _ := json.Marshal(m.Versions)
 	var wall, mono any
@@ -302,18 +343,19 @@ func (d *DB) recording(dir string, sum *Summary) error {
 	}
 	for i := range apps {
 		a := &apps[i]
-		frames = append(frames, frame{layer: vmaddr.App, seq: a.Seq, tNS: a.TNS, relMS: float64(a.TNS-origin) / 1e6, text: a.Text, app: a})
+		// Numbered by position, as the other layers and the proof are.
+		frames = append(frames, frame{layer: vmaddr.App, seq: i, tNS: a.TNS, relMS: float64(a.TNS-origin) / 1e6, text: a.Text, app: a})
 	}
 
 	pngs, _ := filepath.Glob(filepath.Join(dir, "frames", "frame-text-*.png"))
 	sort.Strings(pngs)
 	for i, p := range pngs {
-		text, err := os.ReadFile(p)
+		text, err := safefile.Read(p)
 		if err != nil {
 			return err
 		}
 		fr := frame{layer: vmaddr.VHS, seq: i, relMS: float64(i) * 1000 / float64(max(m.Framerate, 1)), png: text}
-		if cur, err := os.ReadFile(strings.Replace(p, "frame-text-", "frame-cursor-", 1)); err == nil {
+		if cur, err := safefile.Read(strings.Replace(p, "frame-text-", "frame-cursor-", 1)); err == nil {
 			fr.cursor = cur
 		}
 		frames = append(frames, fr)
@@ -367,7 +409,7 @@ func (d *DB) recording(dir string, sum *Summary) error {
 
 // ReadApp reads the app layer of a recording.
 func ReadApp(path string) ([]ui.Frame, error) {
-	b, err := os.ReadFile(path)
+	b, err := safefile.Read(path)
 	if err != nil {
 		return nil, err
 	}
@@ -395,7 +437,7 @@ type Write struct {
 
 // ReadWrites parses the ebpf layer of a recording: the lines vm/writes.bt prints.
 func ReadWrites(path string) ([]Write, error) {
-	b, err := os.ReadFile(path)
+	b, err := safefile.Read(path)
 	if err != nil {
 		return nil, err
 	}

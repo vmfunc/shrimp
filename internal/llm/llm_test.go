@@ -16,7 +16,7 @@ func TestProxy(t *testing.T) {
 		io.WriteString(w, `{"ok":true}`)
 	}))
 	defer up.Close()
-	p, err := Start(up.URL + "/v1")
+	p, err := Start(up.URL+"/v1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestProxy(t *testing.T) {
 		t.Errorf("decisions: %d", resp.StatusCode)
 	}
 	for _, bad := range []string{"", "localhost:11434", "ftp://x/v1"} {
-		if _, err := Start(bad); err == nil {
+		if _, err := Start(bad, ""); err == nil {
 			t.Errorf("Start(%q) accepted", bad)
 		}
 	}
@@ -58,5 +58,55 @@ func TestTranslateReasoning(t *testing.T) {
 		if got := string(translateReasoning([]byte(in))); got != want {
 			t.Errorf("%s -> %s, want %s", in, got, want)
 		}
+	}
+}
+
+// The gateway key that rvbbit puts on every request must stop at the bridge.
+func TestProxyKeepsCredentialsBack(t *testing.T) {
+	var got http.Header
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		io.WriteString(w, `{}`)
+	}))
+	defer up.Close()
+	send := func(p *Proxy, path string) {
+		req, _ := http.NewRequest("POST", p.URL+path, strings.NewReader(`{"model":"m"}`))
+		req.Header.Set("Authorization", "Bearer sk-or-gateway-secret")
+		req.Header.Set("Cookie", "session=1")
+		req.Header.Set("X-Api-Key", "also-secret")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+
+	p, err := Start(up.URL+"/v1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	for _, path := range []string{"/api/v1/chat/completions", "/api/v1/embeddings"} {
+		send(p, path)
+		for _, h := range []string{"Authorization", "Cookie", "X-Api-Key"} {
+			if v := got.Get(h); v != "" {
+				t.Errorf("%s: %s reached the upstream: %q", path, h, v)
+			}
+		}
+		if got.Get("Content-Type") != "application/json" {
+			t.Errorf("%s: the content type was lost", path)
+		}
+	}
+
+	// A key meant for the upstream is sent, and only that one.
+	q, err := Start(up.URL+"/v1", "upstream-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	send(q, "/api/v1/chat/completions")
+	if v := got.Get("Authorization"); v != "Bearer upstream-key" {
+		t.Errorf("Authorization = %q", v)
 	}
 }

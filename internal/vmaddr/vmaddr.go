@@ -51,6 +51,11 @@ const DefaultInstance = "default"
 
 var idRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
+// instanceRE keeps an instance to a plain name. It is handed to docker,
+// colima and ssh as an argument, so it must never start with a dash or hold
+// anything a shell or an option parser would read.
+var instanceRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$`)
+
 // Addr is a parsed address. Recording, Layer and Seq are set as far as the
 // address goes; Seq is -1 when it names no frame.
 type Addr struct {
@@ -95,6 +100,9 @@ func Parse(s string) (Addr, error) {
 	}
 	if a.Instance == "" {
 		return a, fmt.Errorf("%q: empty instance", s)
+	}
+	if !instanceRE.MatchString(a.Instance) {
+		return a, fmt.Errorf("%q: instance %q must be letters, digits, dots, dashes and underscores, starting and ending with a letter or digit", s, a.Instance)
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if len(parts) == 1 && parts[0] == "" {

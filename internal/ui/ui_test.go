@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -39,7 +41,7 @@ func (a *app) run(cmd tea.Cmd) {
 	}
 	switch msg := cmd().(type) {
 	case tea.QuitMsg, nil:
-	case shrimpTickMsg: // the animation re-arms itself; tests send ticks by hand
+	case motionTickMsg: // animations re-arm themselves; tests send ticks by hand
 	case tea.BatchMsg:
 		for _, c := range msg {
 			a.run(c)
@@ -313,33 +315,185 @@ func TestRealScreens(t *testing.T) {
 	}
 }
 
-func TestShrimp(t *testing.T) {
-	a := start(t, fixtures, 140, 34)
-	a.keys("?")
-	a.want("<{{{_.-'", "====<__", "this help")
-	a.checkGeometry()
-	before := a.m.render()
-	if _, cmd := a.m.Update(shrimpTickMsg{}); cmd == nil {
-		t.Fatal("the shrimp stopped while the help was open")
-	}
-	after := a.m.render()
-	if before == after || ansi.Strip(before) != ansi.Strip(after) {
-		t.Fatal("a tick must change the shrimp's colours and nothing else")
-	}
+// startMoving is start with animation on, and the startup tank still up.
+func startMoving(t *testing.T, dir string, w, h int) *app {
+	t.Helper()
+	a := &app{t, New(dir, nil).SetMotion(true)}
+	a.send(tea.WindowSizeMsg{Width: w, Height: h})
+	a.run(a.m.Init())
+	return a
+}
 
-	// Under the keys when there is no room beside them, and gone when there is none at all.
-	a = start(t, fixtures, 90, 40)
-	a.keys("?")
-	a.want("<{{{_.-'")
-	a.checkGeometry()
-	a = start(t, fixtures, 60, 20)
-	a.keys("?")
-	a.wantNot("<{{{_.-'")
+// ticks sends n motion ticks and reports whether the chain is still alive.
+func (a *app) ticks(n int) (alive bool) {
+	for i := 0; i < n; i++ {
+		_, cmd := a.m.Update(motionTickMsg{})
+		alive = cmd != nil
+	}
+	return alive
+}
 
-	// Closing the help ends the animation.
+func TestTankFitsAnySize(t *testing.T) {
+	for _, sz := range [][2]int{{0, 0}, {-3, 5}, {1, 1}, {3, 9}, {34, 8}, {33, 8}, {34, 7}, {35, 9}, {60, 10}, {139, 13}, {200, 50}} {
+		for frame := 0; frame < 400; frame += 7 {
+			lines := tank(sz[0], sz[1], frame).lines()
+			if len(lines) != max(sz[1], 0) {
+				t.Fatalf("%v frame %d: %d lines", sz, frame, len(lines))
+			}
+			for _, l := range lines {
+				if got := ansi.StringWidth(l); got != max(sz[0], 0) {
+					t.Fatalf("%v frame %d: a line is %d cells wide", sz, frame, got)
+				}
+			}
+		}
+	}
+	a, b := tank(120, 20, 77).lines(), tank(120, 20, 77).lines()
+	if strings.Join(a, "\n") != strings.Join(b, "\n") {
+		t.Fatal("the same frame drew two ways")
+	}
+}
+
+func TestShrimpSwimsBothWays(t *testing.T) {
+	const w, h = 80, 12
+	left, right := "====<__", ">====" // the head, each way round; mirror keeps the underscores on the far side
+	seen := map[string]bool{}
+	for frame := 0; frame < 2*(w-shrimpW); frame++ {
+		s := ansi.Strip(strings.Join(tank(w, h, frame).lines(), "\n"))
+		switch {
+		case strings.Contains(s, left):
+			seen["left"] = true
+		case strings.Contains(s, right):
+			seen["right"] = true
+		default:
+			t.Fatalf("frame %d: no whole shrimp:\n%s", frame, s)
+		}
+	}
+	if !seen["left"] || !seen["right"] {
+		t.Fatalf("the shrimp swam only one way: %v", seen)
+	}
+	for _, pose := range shrimpPoses {
+		for _, row := range pose {
+			if len(row) != shrimpW || mirror(mirror(row)) != row {
+				t.Fatalf("pose row %q is not %d wide or does not mirror back", row, shrimpW)
+			}
+		}
+	}
+}
+
+func TestHelpTank(t *testing.T) {
+	// Room under the keys: the tank spans the box.
+	a := startMoving(t, fixtures, 140, 40)
+	a.keys("?")
+	a.want("====", "this help", "any key to close")
+	a.checkGeometry()
+	before := a.screen()
+	if !a.ticks(1) {
+		t.Fatal("the tank stopped while the help was open")
+	}
+	if a.screen() == before {
+		t.Fatal("a tick did not move the tank")
+	}
+	a.checkGeometry()
+
+	// Wide but short: beside the keys. Narrow and short: no tank, and the help is whole.
+	a = startMoving(t, fixtures, 140, 26)
+	a.keys("?")
+	a.want("====", "this help")
+	a.checkGeometry()
+	a = startMoving(t, fixtures, 70, 26)
+	a.keys("?")
+	a.wantNot("====")
+	a.want("this help")
+	a.checkGeometry()
+
+	// Closing the help lets the chain die.
 	a.keys("x")
-	if _, cmd := a.m.Update(shrimpTickMsg{}); cmd != nil {
-		t.Fatal("the shrimp keeps ticking after the help closed")
+	if a.ticks(shimmerFrames + toastFrames + 2) {
+		t.Fatal("something still ticks after the help closed")
+	}
+}
+
+func TestStartupTank(t *testing.T) {
+	a := startMoving(t, fixtures, 120, 30)
+	a.want("3 files · 5 tests in", "====") // indexed, and the tank is still up
+	a.wantNot("ecdsa_demo")
+	a.checkGeometry()
+	if a.ticks(splashFrames) {
+		t.Fatal("the chain outlived the startup tank")
+	}
+	a.want("ecdsa_demo", "hmac_demo")
+	if a.ticks(3) {
+		t.Fatal("an idle screen ticks")
+	}
+
+	// A key ends the tank and still does its job.
+	a = startMoving(t, fixtures, 120, 30)
+	a.keys("j")
+	a.want("ecdsa_demo · ECDSA · 4 tests")
+	a.checkGeometry()
+}
+
+func TestFocusShimmerAndGlint(t *testing.T) {
+	a := startMoving(t, fixtures, 120, 30)
+	a.keys("j") // also ends the startup tank
+	a.ticks(shimmerFrames + toastFrames)
+	plain := a.m.render()
+
+	_, cmd := a.m.Update(keyMsg("tab"))
+	if cmd == nil || a.m.shimmer != shimmerFrames {
+		t.Fatal("a focus change started no shimmer")
+	}
+	lit := a.m.render()
+	if alive := a.ticks(shimmerFrames - 1); !alive {
+		t.Fatal("the shimmer ended early")
+	}
+	if a.ticks(1) {
+		t.Fatal("the shimmer never ends")
+	}
+	done := a.m.render()
+	if ansi.Strip(lit) != ansi.Strip(done) || lit == done {
+		t.Fatal("the shimmer must change colours and nothing else")
+	}
+	a.keys("shift+tab")
+	a.ticks(shimmerFrames)
+	if a.m.render() != plain {
+		t.Fatal("the screen did not settle back to what it was")
+	}
+
+	a.keys("l y")
+	a.want("✦ copied tcId 1 as JSON")
+	if a.m.toast != toastFrames {
+		t.Fatal("a status message started no glint")
+	}
+	a.ticks(toastFrames + shimmerFrames)
+	if a.ticks(1) || a.m.ticking {
+		t.Fatal("the glint never ends")
+	}
+	a.want("✦ copied tcId 1 as JSON")
+}
+
+func TestMotionOff(t *testing.T) {
+	a := start(t, fixtures, 140, 40) // start leaves motion off
+	a.want("ecdsa_demo")             // no startup tank
+	for _, k := range []string{"?", "x", "tab", "j", "l", "y"} {
+		if _, cmd := a.m.Update(keyMsg(k)); cmd != nil {
+			if _, isTick := cmd().(motionTickMsg); isTick {
+				t.Fatalf("%q started a tick with motion off", k)
+			}
+		}
+	}
+	a.keys("?")
+	a.want(">====") // the shrimp is there, and still
+	if a.ticks(2) {
+		t.Fatal("a stray tick restarted the chain with motion off")
+	}
+	t.Setenv("SHRIMP_MOTION", "off")
+	if MotionFromEnv() {
+		t.Fatal("SHRIMP_MOTION=off is ignored")
+	}
+	t.Setenv("SHRIMP_MOTION", "")
+	if !MotionFromEnv() {
+		t.Fatal("motion should be on by default")
 	}
 }
 
@@ -354,9 +508,102 @@ func TestPersonaFindings(t *testing.T) {
 	a.want("hmac_demo")
 	a.wantNot("ecdsa?")
 
+	// Alt+backspace is "delete a word", not esc and then backspace.
+	a.keys("/").typ("ecdsa demo")
+	a.send(tea.KeyPressMsg{Code: tea.KeyBackspace, Mod: tea.ModAlt})
+	a.want("filter files /ecdsa █")
+	a.keys("esc")
+
 	// Copying with nothing selected says so.
 	a.keys("/").typ("zzzz").keys("enter y")
 	a.want("no test selected to copy")
 	a.keys("Y")
 	a.want("no file selected to copy")
+}
+
+// While something animates, the trace keeps new screens, focus changes and
+// selection changes, and drops frames that only changed colour.
+func TestTraceWithMotion(t *testing.T) {
+	path := t.TempDir() + "/trace.jsonl"
+	tr, err := NewTracer(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{t, New(fixtures, tr).SetMotion(true)}
+	a.send(tea.WindowSizeMsg{Width: 120, Height: 30})
+	a.run(a.m.Init())
+	a.keys("j") // ends the startup tank
+	a.ticks(shimmerFrames + toastFrames)
+	a.m.View()
+	count := func() int {
+		b, _ := os.ReadFile(path)
+		return strings.Count(string(b), "\n")
+	}
+	base := count()
+
+	a.keys("tab") // same text, new focus, and a shimmer starts
+	a.m.View()
+	if count() != base+1 {
+		t.Fatalf("a focus change during a shimmer made %d frames, want 1", count()-base)
+	}
+	for i := 0; i < shimmerFrames; i++ {
+		a.ticks(1)
+		a.m.View()
+	}
+	if count() != base+1 {
+		t.Fatalf("the shimmer's colours made %d extra frames", count()-base-1)
+	}
+	tr.Close()
+	b, _ := os.ReadFile(path)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if !strings.Contains(lines[len(lines)-1], `"focus":"tests"`) {
+		t.Errorf("last frame = %s", lines[len(lines)-1])
+	}
+}
+
+// A vector file can hold any bytes. Whatever it holds, only colour and style
+// reach the terminal as control sequences, and the layout holds.
+func TestHostileVectorsCannotSteerTheTerminal(t *testing.T) {
+	dir := t.TempDir()
+	evil := "\x1b]52;c;cHduZWQ=\x07" + "\x1b[2J\x1b[H" + "\x1b]8;;http://evil.example\x1b\\click\x1b]8;;\x1b\\" + "\x1b_Gpayload\x1b\\" + "\u009b31m" + "\r\a\b"
+	file := map[string]any{
+		"algorithm": "EVIL" + evil, "schema": "x" + evil, "numberOfTests": 1, "header": []string{"h" + evil},
+		"notes": map[string]any{"Flag" + evil: map[string]any{"bugType": "B" + evil, "description": "d" + evil, "effect": "e" + evil, "links": []string{"l" + evil}, "cves": []string{"c" + evil}}},
+		"testGroups": []any{map[string]any{"type": "T" + evil, "key" + evil: "v" + evil, "tests": []any{
+			map[string]any{"tcId": 1, "comment": "comment" + evil, "result": "valid", "flags": []string{"Flag" + evil}, "msg": "00" + evil},
+		}}},
+	}
+	b, _ := json.Marshal(file)
+	if err := os.WriteFile(filepath.Join(dir, "evil"+"\x1b[2J"+"_test.json"), b, 0o644); err != nil {
+		t.Skip("this file system refuses the file name")
+	}
+	for _, size := range [][2]int{{140, 40}, {80, 24}} {
+		a := start(t, dir, size[0], size[1])
+		for _, seq := range []string{"", "l", "l", "j j j j j j j j", "h f", "esc ?", "x Y", "y"} {
+			a.keys(seq)
+			out := a.m.render()
+			for i := 0; i < len(out); i++ {
+				switch c := out[i]; {
+				case c == 0x1b:
+					j := i + 1
+					if j >= len(out) || out[j] != '[' {
+						t.Fatalf("after %q: an escape that is not CSI: %q", seq, out[i:min(i+12, len(out))])
+					}
+					for j++; j < len(out) && (out[j] >= '0' && out[j] <= '9' || out[j] == ';' || out[j] == ':'); j++ {
+					}
+					if j >= len(out) || out[j] != 'm' {
+						t.Fatalf("after %q: a sequence that is not SGR: %q", seq, out[i:min(j+2, len(out))])
+					}
+					i = j
+				case c < 0x20 && c != '\n', c == 0x7f:
+					t.Fatalf("after %q: control byte %#x on the screen", seq, c)
+				}
+			}
+			if strings.ContainsRune(out, '\u009b') {
+				t.Fatalf("after %q: a C1 control on the screen", seq)
+			}
+			a.checkGeometry()
+		}
+		a.want("comment") // the text itself is still shown
+	}
 }

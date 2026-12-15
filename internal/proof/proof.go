@@ -6,9 +6,10 @@
 //	proof://<root>/<layer>/<seq>  one frame of it
 //
 // <root> is 64 hex digits of SHA-256. The leaves are, in order: the manifest,
-// then every app screen, vhs frame and ebpf write, numbered as in vm://
-// addresses. The tree is the one of RFC 6962 (Certificate Transparency),
-// with the leaf's name hashed in.
+// then every app screen, vhs frame, cursor frame and ebpf write, numbered as
+// in vm:// addresses. The tree is the one of RFC 6962 (Certificate
+// Transparency) with each leaf's name hashed in, and the root in the address
+// also commits to the number of leaves.
 //
 // A proof:// address says what was recorded, not that the recording is
 // honest: whoever made it could have recorded anything.
@@ -17,23 +18,35 @@ package proof
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/vmfunc/shrimp/internal/safefile"
 	"github.com/vmfunc/shrimp/internal/vmaddr"
 )
 
 // Scheme starts every proof address.
 const Scheme = "proof://"
 
-// Manifest names the leaf that holds manifest.json.
-const Manifest = "manifest"
+// Manifest names the leaf that holds manifest.json. Cursor is the layer name
+// of the cursor frames, which have leaves but no vm:// address of their own.
+//
+// File is the layer name of the leaves that hold whole files.
+const (
+	Manifest = "manifest"
+	Cursor   = "cursor"
+	File     = "file"
+)
+
+// maxLeaves bounds the size a proof may claim. It is far above any
+// recording, and it keeps the arithmetic on sizes from overflowing.
+const maxLeaves = 1 << 40
 
 // A Leaf is one item of a recording.
 type Leaf struct {
@@ -45,14 +58,26 @@ type Leaf struct {
 //
 //	manifest     manifest.json
 //	app/<seq>    one line of app.jsonl
-//	vhs/<seq>    frame-text-N.png followed by frame-cursor-N.png
+//	vhs/<seq>    a frames/frame-text-*.png file
+//	cursor/<seq> the frame-cursor-*.png file of the same number, if there is one
 //	ebpf/<seq>   one "W ..." line of ebpf.txt
+//	file/<path>  every other file in the directory, whole
+//
+// Each leaf is one whole file or one whole line, so its hash is what sha256sum
+// prints for it. Every file is covered, so no byte of the directory can change
+// without changing the root. A link or a special file anywhere in it is an
+// error.
 func Leaves(dir string) ([]Leaf, error) {
-	m, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	files, err := safefile.Files(dir) // also refuses links and special files
+	if err != nil {
+		return nil, err
+	}
+	m, err := safefile.Read(filepath.Join(dir, "manifest.json"))
 	if err != nil {
 		return nil, fmt.Errorf("not a recording: %w", err)
 	}
 	leaves := []Leaf{{Manifest, sha256.Sum256(m)}}
+	whole := map[string]bool{"manifest.json": true} // files that are one leaf each
 	add := func(layer string, seq int, data []byte) {
 		leaves = append(leaves, Leaf{layer + "/" + strconv.Itoa(seq), sha256.Sum256(data)})
 	}
@@ -61,22 +86,44 @@ func Leaves(dir string) ([]Leaf, error) {
 		return nil, err
 	}
 
-	pngs, _ := filepath.Glob(filepath.Join(dir, "frames", "frame-text-*.png"))
-	sort.Strings(pngs)
-	for i, p := range pngs {
-		data, err := os.ReadFile(p)
+	var pngs []string
+	for _, f := range files {
+		if strings.HasPrefix(f, "frames/frame-text-") && strings.HasSuffix(f, ".png") && strings.Count(f, "/") == 1 {
+			pngs = append(pngs, f)
+		}
+	}
+	for i, f := range pngs {
+		data, err := safefile.Read(filepath.Join(dir, filepath.FromSlash(f)))
 		if err != nil {
 			return nil, err
 		}
-		if cur, err := os.ReadFile(strings.Replace(p, "frame-text-", "frame-cursor-", 1)); err == nil {
-			data = append(data, cur...)
-		}
 		add(vmaddr.VHS, i, data)
+		whole[f] = true
+	}
+	for i, f := range pngs {
+		c := strings.Replace(f, "frame-text-", "frame-cursor-", 1)
+		if cur, err := safefile.Read(filepath.Join(dir, filepath.FromSlash(c))); err == nil {
+			add(Cursor, i, cur)
+			whole[c] = true
+		}
 	}
 
 	isWrite := func(l []byte) bool { f := bytes.Fields(l); return len(f) >= 5 && string(f[0]) == "W" }
 	if err := lines(filepath.Join(dir, "ebpf.txt"), isWrite, func(i int, l []byte) { add(vmaddr.EBPF, i, l) }); err != nil {
 		return nil, err
+	}
+
+	// Every other file, whole: the gif, the tape, the clock, and app.jsonl
+	// and ebpf.txt again, so that the lines that are not frames count too.
+	for _, f := range files {
+		if whole[f] {
+			continue
+		}
+		data, err := safefile.Read(filepath.Join(dir, filepath.FromSlash(f)))
+		if err != nil {
+			return nil, err
+		}
+		leaves = append(leaves, Leaf{File + "/" + f, sha256.Sum256(data)})
 	}
 	return leaves, nil
 }
@@ -84,7 +131,7 @@ func Leaves(dir string) ([]Leaf, error) {
 // lines calls each for the lines of a file that keep accepts, numbered from
 // 0, without their line ends. A missing file has no lines.
 func lines(path string, keep func([]byte) bool, each func(int, []byte)) error {
-	b, err := os.ReadFile(path)
+	b, err := safefile.Read(path)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -148,10 +195,20 @@ func path(hashes [][32]byte, i int) [][32]byte {
 	return append(path(hashes[k:], i-k), root(hashes[:k]))
 }
 
-// Root returns the root of the tree over leaves, as hex.
+// Root returns the root that goes in a proof:// address, as hex: a hash of
+// the number of leaves and the root of the tree over them.
 func Root(leaves []Leaf) string {
-	r := root(hashAll(leaves))
-	return hex.EncodeToString(r[:])
+	return sized(len(leaves), root(hashAll(leaves)))
+}
+
+// sized binds a tree's root to its size. Without this, one audit path fits
+// trees of several sizes, and a proof could misstate where its leaf sits.
+func sized(n int, tree [32]byte) string {
+	h := sha256.New()
+	h.Write([]byte{2})
+	h.Write(binary.BigEndian.AppendUint64(nil, uint64(n)))
+	h.Write(tree[:])
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func hashAll(leaves []Leaf) [][32]byte {
@@ -170,7 +227,7 @@ type Inclusion struct {
 	Leaf   string   `json:"leaf"`   // the leaf's name
 	SHA256 string   `json:"sha256"` // of the leaf's bytes
 	Index  int      `json:"index"`  // the leaf's position in the tree
-	Size   int      `json:"size"`   // leaves in the tree, as the prover says; only the path's shape is checked
+	Size   int      `json:"size"`   // leaves in the tree
 	Path   []string `json:"path"`   // sibling hashes, nearest first
 }
 
@@ -208,6 +265,9 @@ func (inc *Inclusion) Verify() error {
 	} else {
 		copy(data[:], b)
 	}
+	if inc.Size < 1 || inc.Size > maxLeaves || len(inc.Path) > 64 {
+		return fmt.Errorf("a tree of %d leaves with a path of %d steps is not one shrimp makes", inc.Size, len(inc.Path))
+	}
 	if inc.Index < 0 || inc.Index >= inc.Size {
 		return fmt.Errorf("index %d is outside a tree of %d leaves", inc.Index, inc.Size)
 	}
@@ -223,8 +283,8 @@ func (inc *Inclusion) Verify() error {
 	if got == nil || len(rest) != 0 {
 		return fmt.Errorf("the path does not fit a tree of %d leaves", inc.Size)
 	}
-	if hex.EncodeToString(got[:]) != a.Root {
-		return fmt.Errorf("the path leads to root %s, not %s", hex.EncodeToString(got[:]), a.Root)
+	if r := sized(inc.Size, *got); r != a.Root {
+		return fmt.Errorf("the path leads to root %s, not %s", r, a.Root)
 	}
 	return nil
 }
@@ -257,7 +317,7 @@ func climb(h [32]byte, i, n int, sibs [][32]byte) (*[32]byte, [][32]byte) {
 // Addr is a parsed proof:// address.
 type Addr struct {
 	Root string // 64 hex digits
-	Leaf string // "", "manifest" or "<layer>/<seq>"
+	Leaf string // "", "manifest", "<layer>/<seq>" for app, vhs, cursor and ebpf, or "file/<path>"
 }
 
 var rootRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -272,14 +332,28 @@ func Parse(s string) (Addr, error) {
 	if !rootRE.MatchString(r) {
 		return Addr{}, fmt.Errorf("%q: the root must be 64 lowercase hex digits", s)
 	}
-	if leaf != "" && leaf != Manifest {
-		layer, seq, ok := strings.Cut(leaf, "/")
-		n, err := strconv.Atoi(seq)
-		if !ok || err != nil || n < 0 || strconv.Itoa(n) != seq || (layer != vmaddr.App && layer != vmaddr.VHS && layer != vmaddr.EBPF) {
-			return Addr{}, fmt.Errorf("%q: after the root comes manifest, or app, vhs or ebpf and a frame number", s)
-		}
+	if leaf != "" && leaf != Manifest && !validLeaf(leaf) {
+		return Addr{}, fmt.Errorf("%q: after the root comes manifest; app, vhs, cursor or ebpf and a frame number; or file and a path", s)
 	}
 	return Addr{Root: r, Leaf: leaf}, nil
+}
+
+// validLeaf reports whether name is "<layer>/<seq>" or "file/<path>".
+func validLeaf(name string) bool {
+	layer, rest, ok := strings.Cut(name, "/")
+	if !ok {
+		return false
+	}
+	if layer == File {
+		for _, part := range strings.Split(rest, "/") {
+			if part == "" || part == "." || part == ".." || strings.ContainsAny(part, "\\\x00") {
+				return false
+			}
+		}
+		return true
+	}
+	n, err := strconv.Atoi(rest)
+	return err == nil && n >= 0 && strconv.Itoa(n) == rest && (layer == vmaddr.App || layer == vmaddr.VHS || layer == Cursor || layer == vmaddr.EBPF)
 }
 
 func (a Addr) String() string {

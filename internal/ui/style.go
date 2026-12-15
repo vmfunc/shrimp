@@ -75,6 +75,15 @@ func fitLeft(s string, w int) string {
 
 // box frames lines in a w by h border whose top edge carries a title.
 func box(title string, body []string, w, h int, focused bool) []string {
+	return boxTitled(title, body, w, h, focused, -1)
+}
+
+// boxGlow is a focused box whose title shimmers; phase picks the colours.
+func boxGlow(title string, body []string, w, h, phase int) []string {
+	return boxTitled(title, body, w, h, true, phase)
+}
+
+func boxTitled(title string, body []string, w, h int, focused bool, phase int) []string {
 	border := sDim
 	if focused {
 		border = sAccent
@@ -87,7 +96,10 @@ func box(title string, body []string, w, h int, focused bool) []string {
 	head, fill := border.Render("╭"), inner
 	if title != "" {
 		fill = inner - ansi.StringWidth(title) - 3
-		if focused {
+		switch {
+		case phase >= 0:
+			title = shimmer(title, phase)
+		case focused:
 			title = sHead.Render(title)
 		}
 		head = border.Render("╭─ ") + title + " "

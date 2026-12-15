@@ -4,6 +4,7 @@ package store
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,5 +142,109 @@ func TestReadWrites(t *testing.T) {
 	os.WriteFile(bad, []byte("W 1 2 3 4 zz\n"), 0o644)
 	if _, err := ReadWrites(bad); err == nil {
 		t.Error("bad hex accepted")
+	}
+}
+
+// No key, however odd, may come back out in an error message, and every key
+// must open the file it made and no other.
+func TestKeysStayOutOfErrors(t *testing.T) {
+	keys := []string{
+		"plain passphrase", "with 'quotes' in it", "unicode clé ✓",
+		`back\slash`, `a\x41`, "tab\there", "nul\x00byte", "bell\x07", "\xff\xfe not utf-8", "new\nline",
+	}
+	dir := t.TempDir()
+	for i, key := range keys {
+		path := filepath.Join(dir, fmt.Sprintf("k%d.duckdb", i))
+		d, err := open(path, key, false)
+		if err != nil {
+			t.Errorf("key %q: cannot create: %v", key, err)
+			continue
+		}
+		if err := d.Exec("CREATE TABLE t AS SELECT 42 AS n"); err != nil {
+			t.Fatal(err)
+		}
+		d.Close()
+		if d, err := Open(path, key); err != nil {
+			t.Errorf("key %q does not reopen its own file: %v", key, err)
+		} else {
+			d.Close()
+		}
+		for _, wrong := range []string{key + "x", "other", `a\x4`, "aA", "nul"} {
+			d, err := Open(path, wrong)
+			if err == nil {
+				d.Close()
+				if wrong != key {
+					t.Errorf("file made with %q opened with %q", key, wrong)
+				}
+				continue
+			}
+			for _, secret := range []string{key, wrong} {
+				if len(secret) > 3 && strings.Contains(err.Error(), secret) {
+					t.Errorf("the error for key %q shows a key: %v", wrong, err)
+				}
+			}
+			if strings.Contains(err.Error(), "ENCRYPTION_KEY") || strings.Contains(err.Error(), "ATTACH") {
+				t.Errorf("the error shows the statement: %v", err)
+			}
+		}
+	}
+}
+
+// After Lockdown, a query still reads the export; with full, it reads
+// nothing else.
+func TestLockdown(t *testing.T) {
+	path := export(t)
+	secret := filepath.Join(t.TempDir(), "secret.txt")
+	os.WriteFile(secret, []byte("local file"), 0o600)
+	read := "SELECT content FROM read_text('" + secret + "')"
+
+	d, err := Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Lockdown(false); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := d.Query("SELECT count(*) FROM frames WHERE layer = 'app'"); err != nil || res.Rows[0][0] == "0" {
+		t.Fatalf("frames after the lockdown: %v %v", res, err)
+	}
+	if res, err := d.Query("SELECT fields->>'msg' FROM tests WHERE fields->>'msg' IS NOT NULL LIMIT 1"); err != nil || len(res.Rows) != 1 {
+		t.Fatalf("json after the lockdown: %v %v", res, err)
+	}
+	if _, err := d.Query("SELECT * FROM read_text('https://example.invalid/x')"); err == nil {
+		t.Error("a URL was read with extension loading off")
+	}
+	d.Close()
+
+	d, err = Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if res, err := d.Query(read); err != nil || res.Rows[0][0] != "local file" {
+		t.Fatalf("the control read failed: %v", err)
+	}
+	if err := d.Lockdown(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Query(read); err == nil {
+		t.Error("a local file was read after the full lockdown")
+	}
+	if res, err := d.Query("SELECT count(*) FROM frames"); err != nil || res.Rows[0][0] == "0" {
+		t.Fatalf("the export is unreadable after the full lockdown: %v %v", res, err)
+	}
+	if err := d.Exec("SET enable_external_access = true"); err == nil {
+		t.Error("external access could be turned back on")
+	}
+}
+
+// A manifest that names another recording than its directory is refused.
+func TestManifestMustMatchItsDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "rec2")
+	os.MkdirAll(dir, 0o755)
+	b, _ := os.ReadFile("testdata/rec1/manifest.json")
+	os.WriteFile(filepath.Join(dir, "manifest.json"), b, 0o644)
+	if _, err := Export(filepath.Join(t.TempDir(), "x.duckdb"), key, fixtures, []string{dir}); err == nil || !strings.Contains(err.Error(), "not of this directory") {
+		t.Fatalf("a manifest of rec1 was exported from a directory named rec2: %v", err)
 	}
 }

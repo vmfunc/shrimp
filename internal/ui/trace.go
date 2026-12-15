@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"time"
 
@@ -23,11 +24,12 @@ type Frame struct {
 
 // Tracer appends each distinct screen to a JSON-lines file.
 type Tracer struct {
-	f    *os.File
-	enc  *json.Encoder
-	seq  int
-	last string
-	text string
+	f     *os.File
+	enc   *json.Encoder
+	seq   int
+	last  string
+	text  string // what identified the last screen seen
+	moved bool   // an animation was running at the last screen seen
 }
 
 // NewTracer starts a trace at path.
@@ -44,17 +46,22 @@ func (t *Tracer) record(m *Model, content string) {
 		return
 	}
 	t.last = content
-	text := ansi.Strip(content)
-	if m.animated() && text == t.text {
-		return // the shrimp only changed colour
-	}
-	t.text = text
-	fr := Frame{Seq: t.seq, TNS: time.Now().UnixNano(), Cols: m.w, Rows: m.h, Focus: m.focus.String(), Text: text}
+	fr := Frame{Seq: t.seq, TNS: time.Now().UnixNano(), Cols: m.w, Rows: m.h, Focus: m.focus.String(), Text: ansi.Strip(content)}
 	if m.cur != nil {
 		fr.File = m.cur.Info.Name
 		if tc := m.selectedTest(); tc != nil {
 			fr.TcID, fr.Result = tc.TcID, tc.Result
 		}
+	}
+	// An animation that only changed colours is not a new screen, and neither
+	// is the plain screen it settles back to. A change of focus or selection
+	// is one, even when the text stays the same.
+	key := fmt.Sprint(fr.Focus, "\x00", fr.File, "\x00", fr.TcID, "\x00", fr.Text)
+	moving := m.moving()
+	same := key == t.text && (moving || t.moved)
+	t.text, t.moved = key, moving
+	if same {
+		return
 	}
 	t.seq++
 	_ = t.enc.Encode(fr)

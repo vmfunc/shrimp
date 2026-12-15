@@ -28,7 +28,10 @@ type Proxy struct {
 // where upstream is an OpenAI-compatible base such as
 // http://localhost:11434/v1. Decisions (/api/alpha/decisions) are a
 // gateway-only API with no local equivalent and get a 501 that says so.
-func Start(upstream string) (*Proxy, error) {
+//
+// The caller's Authorization header and other credentials are not forwarded.
+// If the upstream wants a key of its own, pass it as key.
+func Start(upstream, key string) (*Proxy, error) {
 	u, err := url.Parse(upstream)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, fmt.Errorf("--llm %q: want an http(s) URL of an OpenAI-compatible API, e.g. http://localhost:11434/v1", upstream)
@@ -39,6 +42,14 @@ func Start(upstream string) (*Proxy, error) {
 		r.Out.URL.Path = base + strings.TrimPrefix(r.In.URL.Path, "/api/v1")
 		r.Out.URL.RawPath = ""
 		r.Out.Host = u.Host
+		// rvbbit signs every request with the gateway key from the
+		// environment. That key is for the gateway, not for this server.
+		for _, h := range []string{"Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key", "Api-Key", "Http-Referer", "X-Title"} {
+			r.Out.Header.Del(h)
+		}
+		if key != "" {
+			r.Out.Header.Set("Authorization", "Bearer "+key)
+		}
 	}}
 	mux := http.NewServeMux()
 	mux.Handle("/api/v1/", rp)

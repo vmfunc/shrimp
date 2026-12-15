@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/vmfunc/shrimp/internal/term"
 	"github.com/vmfunc/shrimp/internal/vectors"
 )
 
@@ -47,12 +48,16 @@ func (m *Model) render() string {
 	bodyH := m.h - 2
 	var body []string
 	switch {
-	case m.indexing:
-		body = box("shrimp", withShrimp([]string{"", "  indexing vector files in " + m.dir + " …"}, m.w-2, bodyH-2, m.frame), m.w, bodyH, true)
+	case m.indexing || (m.splash > 0 && m.err == nil):
+		line := "  indexing vector files in " + m.dir + " …"
+		if !m.indexing {
+			line = fmt.Sprintf("  %s files · %s tests in %s", comma(len(m.files)), comma(m.totalTests), m.dir)
+		}
+		body = box("shrimp", withTank([]string{"", line}, m.w-2, bodyH-2, m.frame), m.w, bodyH, true)
 	case m.err != nil:
 		body = box("error", append([]string{""}, indentAll(wrap(m.err.Error(), m.w-6))...), m.w, bodyH, true)
 	case m.mode == modeHelp:
-		body = box("keys", withShrimp(helpLines(), m.w-2, bodyH-2, m.frame), m.w, bodyH, true)
+		body = box("keys", withTank(helpLines(), m.w-2, bodyH-2, m.frame), m.w, bodyH, true)
 	case m.mode == modeFlags:
 		body = m.flagsBox(m.w, bodyH)
 	default:
@@ -71,7 +76,9 @@ func (m *Model) render() string {
 			body = beside(m.filesBox(leftW, bodyH), right)
 		}
 	}
-	return m.header() + "\n" + strings.Join(body, "\n") + "\n" + m.footer()
+	// Vector files can hold any bytes. Whatever they put on the screen, only
+	// colour and style reach the terminal as control sequences.
+	return term.Screen(m.header() + "\n" + strings.Join(body, "\n") + "\n" + m.footer())
 }
 
 func indentAll(lines []string) []string {
@@ -106,7 +113,7 @@ func (m *Model) footer() string {
 		return fit(sAccent.Render("filter "+what+" /")+m.input+"█"+sDim.Render("  enter keep · esc clear"), m.w)
 	}
 	if m.status != "" {
-		return fit(" "+sAccent.Render(m.status), m.w)
+		return fit(" "+m.glint()+" "+sAccent.Render(m.status), m.w)
 	}
 	hint := " ? help · tab pane · / filter · v i a results · f flag · y copy · q quit"
 	switch m.mode {
@@ -167,7 +174,7 @@ func (m *Model) filesBox(w, h int) []string {
 			lines = append(lines, name+" "+sDim.Render(count))
 		}
 	}
-	return box(title, lines, w, h, focused)
+	return m.paneBox(title, lines, w, h, focused)
 }
 
 // filterSummary names the test filters in force.
@@ -193,12 +200,12 @@ func (m *Model) testsBox(w, h int) []string {
 	info := m.selectedInfo()
 	switch {
 	case info == nil:
-		return box("tests", []string{"", sDim.Render("  no file selected")}, w, h, focused)
+		return m.paneBox("tests", []string{"", sDim.Render("  no file selected")}, w, h, focused)
 	case m.curErr != nil:
 		lines := append([]string{"", sErr.Render("  cannot read " + info.Name)}, indentAll(wrap(m.curErr.Error(), inner-4))...)
-		return box(info.Name, lines, w, h, focused)
+		return m.paneBox(info.Name, lines, w, h, focused)
 	case m.cur == nil:
-		return box(info.Name, []string{"", sDim.Render("  loading…")}, w, h, focused)
+		return m.paneBox(info.Name, []string{"", sDim.Render("  loading…")}, w, h, focused)
 	}
 	f := m.cur
 	title := f.Info.Name
@@ -216,7 +223,7 @@ func (m *Model) testsBox(w, h int) []string {
 		if m.filter.Active() {
 			msg = "  no test matches · esc clears the filters"
 		}
-		return box(title, []string{"", sDim.Render(msg)}, w, h, focused)
+		return m.paneBox(title, []string{"", sDim.Render(msg)}, w, h, focused)
 	}
 	idW := 3 // the widest tcId in the file, so the column does not shift
 	for _, t := range f.Tests {
@@ -244,7 +251,7 @@ func (m *Model) testsBox(w, h int) []string {
 		}
 		lines = append(lines, sDim.Render(id)+resultStyle(t.Result).Render(glyph(t.Result))+" "+fit(comment, commentW)+" "+sDim.Render(fit(flags, flagW)))
 	}
-	return box(title, lines, w, h, focused)
+	return m.paneBox(title, lines, w, h, focused)
 }
 
 func (m *Model) detailBox(w, h int) []string {
@@ -252,7 +259,7 @@ func (m *Model) detailBox(w, h int) []string {
 	focused := m.focus == paneDetail
 	t := m.selectedTest()
 	if t == nil {
-		return box("detail", nil, w, h, focused)
+		return m.paneBox("detail", nil, w, h, focused)
 	}
 	if m.detailFor != t || m.detailW != inner {
 		m.detailFor, m.detailW = t, inner
@@ -268,7 +275,7 @@ func (m *Model) detailBox(w, h int) []string {
 	for _, l := range m.detail[m.detailOff:end] {
 		lines = append(lines, " "+l)
 	}
-	return box(title, lines, w, h, focused)
+	return m.paneBox(title, lines, w, h, focused)
 }
 
 func (m *Model) flagsBox(w, h int) []string {
@@ -337,4 +344,13 @@ func helpLines() []string {
 	}
 	lines = append(lines, "", "  "+sValid.Render("✓ valid")+"  "+sInvalid.Render("✗ invalid")+"  "+sAccept.Render("~ acceptable")+sDim.Render("  the result a correct implementation must give"))
 	return lines
+}
+
+// paneBox is box for one of the three panes: the focused one's title
+// shimmers for a moment after it gets the focus.
+func (m *Model) paneBox(title string, body []string, w, h int, focused bool) []string {
+	if focused && m.shimmer > 0 {
+		return boxGlow(title, body, w, h, m.shimmer)
+	}
+	return box(title, body, w, h, focused)
 }

@@ -36,6 +36,7 @@ func Export(string, string, string, []string) (*Summary, error) { return nil, er
 func Open(string, string) (*DB, error)                          { return nil, errNoStore }
 func (*DB) Close() error                                        { return nil }
 func (*DB) LoadRvbbit(Rvbbit) error                             { return errNoStore }
+func (*DB) Lockdown(bool) error                                 { return errNoStore }
 func (*DB) Query(string) (*Result, error)                       { return nil, errNoStore }
 func AddrQuery(vmaddr.Addr) string                              { return "" }
 func FramePNG(vmaddr.Addr) string                               { return "" }

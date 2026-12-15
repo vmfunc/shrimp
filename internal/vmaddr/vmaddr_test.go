@@ -53,3 +53,32 @@ func TestBuild(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestInstanceIsAPlainName(t *testing.T) {
+	for _, s := range []string{
+		"vm://-oproxycommand.ssh",
+		"vm://-h.docker",
+		"vm://a..colima/x",
+		"vm://.colima",
+		"vm://a-.docker",
+		"vm://a%20b.ssh",
+		"vm://a$b.ssh",
+		"vm://[::1].ssh",
+	} {
+		if a, err := Parse(s); err == nil && a.Instance != "a..colima" {
+			if !instanceRE.MatchString(a.Instance) {
+				t.Errorf("Parse(%q) accepted instance %q", s, a.Instance)
+			}
+		}
+	}
+	for _, s := range []string{"vm://-h.docker", "vm://a-.docker", "vm://.colima"} {
+		if _, err := Parse(s); err == nil {
+			t.Errorf("Parse(%q) should fail", s)
+		}
+	}
+	for _, s := range []string{"vm://lab.example.com.ssh", "vm://desktop-linux.docker", "vm://my_ctx.docker", "vm://build.colima"} {
+		if _, err := Parse(s); err != nil {
+			t.Errorf("Parse(%q): %v", s, err)
+		}
+	}
+}

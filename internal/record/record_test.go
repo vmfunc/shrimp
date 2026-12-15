@@ -43,7 +43,10 @@ func TestDocker(t *testing.T) {
 }
 
 func TestTape(t *testing.T) {
-	tp := tape("/rec", "shrimp /vectors", "Sleep 1s\n")
+	tp, err := tape("/rec", "shrimp /vectors", "Sleep 1s\n")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{`Output "/rec/frames/"`, `Env SHRIMP_TRACE "/rec/app.jsonl"`, "Set Framerate 20", "Hide\nType \"shrimp /vectors\"", "Show\nSleep 1s\nHide"} {
 		if !strings.Contains(tp, want) {
 			t.Errorf("tape lacks %q:\n%s", want, tp)
@@ -95,5 +98,42 @@ func TestRunCleansUpAfterFailure(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(out); len(left) != 0 {
 		t.Errorf("a failed recording left %v", left)
+	}
+}
+
+// Paths go into the tape as strings and into bash as single words, whatever
+// is in them.
+func TestTapeQuoting(t *testing.T) {
+	for in, want := range map[string]string{
+		"/usr/local/bin/shrimp":  "/usr/local/bin/shrimp",
+		"/Users/a b/vectors":     "'/Users/a b/vectors'",
+		"/tmp/$(touch pwned)/v":  "'/tmp/$(touch pwned)/v'",
+		"/tmp/it's/v":            `'/tmp/it'\''s/v'`,
+		"/tmp/`id`/v;rm -rf ~/x": "'/tmp/`id`/v;rm -rf ~/x'",
+		"":                       "''",
+	} {
+		if got := shellWord(in); got != want {
+			t.Errorf("shellWord(%q) = %s, want %s", in, got, want)
+		}
+	}
+	tp, err := tape("/out dir", shellWord("/bin/shrimp")+" --no-clone "+shellWord("/tmp/$(touch pwned)/it's"), "Sleep 1s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`Output "/out dir/session.gif"`, `Env SHRIMP_TRACE "/out dir/app.jsonl"`, `Type "/bin/shrimp --no-clone '/tmp/$(touch pwned)/it'\''s'"`} {
+		if !strings.Contains(tp, want) {
+			t.Errorf("tape lacks %s:\n%s", want, tp)
+		}
+	}
+	// A double quote in the path moves the tape to another kind of quote.
+	tp, err = tape(`/out"dir`, "shrimp", "")
+	if err != nil || !strings.Contains(tp, "Output `/out\"dir/session.gif`") {
+		t.Errorf("%v\n%s", err, tp)
+	}
+	if _, err := tape("/a\"b`c'd", "shrimp", ""); err == nil {
+		t.Error("a path with all three quotes went into a tape")
+	}
+	if _, err := tape("/a\nSleep 1s", "shrimp", ""); err == nil {
+		t.Error("a path with a line break went into a tape")
 	}
 }

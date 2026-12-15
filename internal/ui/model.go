@@ -90,8 +90,12 @@ type Model struct {
 	flagAt int
 	status string
 
-	frame   int  // shrimp animation frame
-	ticking bool // a shrimp tick is pending
+	motion  bool // animations are on
+	frame   int  // animation frame
+	ticking bool // a motion tick is pending
+	splash  int  // frames the startup tank still shows
+	shimmer int  // frames the focused pane's title still shimmers
+	toast   int  // frames the status message still glints
 
 	w, h int
 }
@@ -129,12 +133,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.totalTests, m.totals = vectors.Totals(m.files)
 		m.applyFileFilter()
 		return m, m.selectFile()
-	case shrimpTickMsg:
-		m.ticking = false
-		if m.animated() {
-			m.frame++
-			return m, m.animate()
-		}
+	case motionTickMsg:
+		return m, m.tick()
 	case loadTickMsg:
 		if msg.seq != m.loadSeq || m.loading == "" {
 			return m, nil
@@ -158,7 +158,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.applyInput()
 		}
 	case tea.KeyPressMsg:
-		return m, m.key(msg)
+		m.splash = 0 // a key never waits for the startup tank
+		focus := m.focus
+		cmd := m.key(msg)
+		if m.motion {
+			if m.focus != focus {
+				m.shimmer = shimmerFrames
+			}
+			if m.status != "" {
+				m.toast = toastFrames
+			}
+			cmd = tea.Batch(cmd, m.animate())
+		}
+		return m, cmd
 	}
 	return m, nil
 }
@@ -303,7 +315,6 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return tea.Quit
 	case "?":
 		m.mode = modeHelp
-		return m.animate()
 	case "tab":
 		m.focus = (m.focus + 1) % 3
 	case "shift+tab":
@@ -431,9 +442,9 @@ func (m *Model) move(s string) tea.Cmd {
 }
 
 func (m *Model) keyFilter(k tea.KeyPressMsg) tea.Cmd {
-	if k.Mod&tea.ModAlt != 0 {
-		// Esc and then a key, typed fast, arrive as alt+key: clear the
-		// filter as esc does, then act on the key.
+	if k.Mod&tea.ModAlt != 0 && k.Code != tea.KeyBackspace {
+		// Esc and then a key, typed fast or over a slow link, arrive as
+		// alt+key: clear the filter as esc does, then act on the key.
 		m.mode = modeNormal
 		m.input = ""
 		cmd := m.applyInput()
@@ -453,7 +464,7 @@ func (m *Model) keyFilter(k tea.KeyPressMsg) tea.Cmd {
 		}
 	case "ctrl+u":
 		m.input = ""
-	case "ctrl+w":
+	case "ctrl+w", "alt+backspace": // delete a word
 		m.input = strings.TrimRight(m.input, " ")
 		m.input = m.input[:strings.LastIndex(m.input, " ")+1]
 	default:

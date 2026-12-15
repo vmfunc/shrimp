@@ -13,6 +13,7 @@ import (
 
 	"github.com/vmfunc/shrimp/internal/llm"
 	"github.com/vmfunc/shrimp/internal/store"
+	clean "github.com/vmfunc/shrimp/internal/term"
 	"github.com/vmfunc/shrimp/internal/vmaddr"
 )
 
@@ -95,6 +96,9 @@ func cmdExport(args []string) error {
 	key, err := dbKey(*keyFile, true)
 	if err != nil {
 		return err
+	}
+	if len(key) < 12 {
+		fmt.Fprintf(os.Stderr, "warning: the key is %d bytes long; a key that short can be guessed\n", len(key))
 	}
 	sum, err := store.Export(*out, key, dir, recDirs)
 	if err != nil {
@@ -182,7 +186,7 @@ flags:
 	if !*noRvbbit {
 		cfg := store.Rvbbit{Mock: *mock, ChatModel: *model}
 		if *llmURL != "" {
-			proxy, err := llm.Start(*llmURL)
+			proxy, err := llm.Start(*llmURL, os.Getenv("SHRIMP_LLM_KEY"))
 			if err != nil {
 				return err
 			}
@@ -195,6 +199,9 @@ flags:
 		if err := db.LoadRvbbit(cfg); err != nil {
 			return fmt.Errorf("%w (use --no-rvbbit for plain DuckDB)", err)
 		}
+	}
+	if err := db.Lockdown(*noRvbbit); err != nil {
+		return err
 	}
 	if addr != nil && addr.Kind() == "frame" {
 		return showFrame(db, *addr, q, *png)
@@ -237,12 +244,12 @@ func showFrame(db *store.DB, a vmaddr.Addr, q, pngOut string) error {
 			continue
 		}
 		if v != "NULL" {
-			fmt.Printf("%-14s %s\n", c, v)
+			fmt.Printf("%-14s %s\n", c, clean.Plain(strings.ReplaceAll(v, "\n", " ")))
 		}
 	}
 	if text != "" && text != "NULL" {
 		fmt.Println()
-		fmt.Println(strings.TrimRight(text, "\n"))
+		fmt.Println(strings.TrimRight(clean.Plain(text), "\n"))
 	}
 	if pngOut == "" {
 		return nil
@@ -263,7 +270,8 @@ func showFrame(db *store.DB, a vmaddr.Addr, q, pngOut string) error {
 func printTable(res *store.Result, width int) {
 	w := make([]int, len(res.Columns))
 	cell := func(s string) string {
-		s = strings.NewReplacer("\n", " ", "\t", " ").Replace(s)
+		// A cell is data: none of it may steer the terminal.
+		s = clean.Plain(strings.ReplaceAll(s, "\n", " "))
 		return ansi.Truncate(s, width, "…")
 	}
 	for i, c := range res.Columns {

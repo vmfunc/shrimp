@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -36,6 +37,7 @@ func recordingDir(s, recordings string) (dir, leaf string, addr *vmaddr.Addr, er
 func cmdProve(args []string) error {
 	fs := flag.NewFlagSet("prove", flag.ExitOnError)
 	recordings := fs.String("recordings", "recordings", "directory of recordings, as record -o")
+	leafFlag := fs.String("leaf", "", "prove this leaf of the recording: manifest; app, vhs, cursor or ebpf and a number, as cursor/70; or file and a path, as file/session.gif")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), `usage: shrimp prove [flags] vm://host/recording[/layer/seq] | dir
 
@@ -60,6 +62,12 @@ flags:
 	if err != nil {
 		return err
 	}
+	if *leafFlag != "" {
+		if leaf != "" {
+			return fmt.Errorf("%s already names a frame; drop --leaf or give the recording", pos[0])
+		}
+		leaf = *leafFlag
+	}
 	leaves, err := proof.Leaves(dir)
 	if err != nil {
 		return err
@@ -73,7 +81,9 @@ flags:
 	if err != nil {
 		return err
 	}
-	inc.VM = addr.String()
+	if addr != nil && addr.Kind() == "frame" {
+		inc.VM = addr.String()
+	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(inc)
@@ -85,7 +95,7 @@ func leafCounts(leaves []proof.Leaf) string {
 		layer, _, _ := strings.Cut(l.Name, "/")
 		n[layer]++
 	}
-	return fmt.Sprintf("manifest, app %d, vhs %d, ebpf %d", n[vmaddr.App], n[vmaddr.VHS], n[vmaddr.EBPF])
+	return fmt.Sprintf("manifest, app %d, vhs %d, cursor %d, ebpf %d, other files %d", n[vmaddr.App], n[vmaddr.VHS], n[proof.Cursor], n[vmaddr.EBPF], n[proof.File])
 }
 
 func cmdVerify(args []string) error {
@@ -93,40 +103,50 @@ func cmdVerify(args []string) error {
 	recordings := fs.String("recordings", "recordings", "directory of recordings, as record -o")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), `usage: shrimp verify [flags] proof://root vm://host/recording | dir
-       shrimp verify [flags] frame-proof.json
+       shrimp verify [flags] frame-proof.json [file] [proof://root]
 
 The first form recomputes a recording's proof:// address and compares.
-The second checks a frame proof made by `+"`shrimp prove`"+`; it needs only the file.
+
+The second checks a frame proof made by `+"`shrimp prove`"+`; it needs only that
+file. A proof file names its own root, so on its own this shows only that the
+file is consistent. Pass the proof:// address you trust to check against it.
+Given the frame's own file too, a PNG for vhs and cursor frames, it also checks
+that the proof is about those bytes.
 
 flags:
 `)
 		fs.PrintDefaults()
 	}
-	pos := parse(fs, args)
-	switch {
-	case len(pos) == 1 && !strings.HasPrefix(pos[0], proof.Scheme):
-		b, err := os.ReadFile(pos[0])
+	var roots, others []string
+	for _, a := range parse(fs, args) {
+		if strings.HasPrefix(a, proof.Scheme) {
+			roots = append(roots, a)
+		} else {
+			others = append(others, a)
+		}
+	}
+	if len(roots) > 1 || len(others) < 1 || len(others) > 2 {
+		fs.Usage()
+		return fmt.Errorf("give a proof:// address and a recording, or a frame proof file")
+	}
+	var trusted *proof.Addr
+	if len(roots) == 1 {
+		a, err := proof.Parse(roots[0])
 		if err != nil {
 			return err
 		}
-		var inc proof.Inclusion
-		if err := json.Unmarshal(b, &inc); err != nil {
-			return fmt.Errorf("%s: %w", pos[0], err)
+		trusted = &a
+	}
+
+	// A recording, by address or by directory.
+	if info, err := os.Stat(others[0]); strings.HasPrefix(others[0], vmaddr.Scheme+"://") || (err == nil && info.IsDir()) {
+		if trusted == nil || len(others) != 1 {
+			return fmt.Errorf("to check a recording, give its proof:// address and the recording")
 		}
-		if err := inc.Verify(); err != nil {
-			return fmt.Errorf("NOT verified: %w", err)
+		if trusted.Leaf != "" {
+			return fmt.Errorf("%s names one frame; give the recording's address, %s%s", trusted, proof.Scheme, trusted.Root)
 		}
-		fmt.Printf("verified: %s\n  bytes with sha256 %s are leaf %d (%s) of that recording\n", inc.Proof, inc.SHA256, inc.Index, inc.Leaf)
-		return nil
-	case len(pos) == 2:
-		want, err := proof.Parse(pos[0])
-		if err != nil {
-			return err
-		}
-		if want.Leaf != "" {
-			return fmt.Errorf("%s names one frame; give the recording's address, %s%s", pos[0], proof.Scheme, want.Root)
-		}
-		dir, _, _, err := recordingDir(pos[1], *recordings)
+		dir, _, _, err := recordingDir(others[0], *recordings)
 		if err != nil {
 			return err
 		}
@@ -134,12 +154,48 @@ flags:
 		if err != nil {
 			return err
 		}
-		if got := proof.Root(leaves); got != want.Root {
+		if got := proof.Root(leaves); got != trusted.Root {
 			return fmt.Errorf("NOT verified: %s is %s%s", dir, proof.Scheme, got)
 		}
-		fmt.Printf("verified: %s is %s\n  %d leaves: %s\n", dir, want, len(leaves), leafCounts(leaves))
+		fmt.Printf("verified: %s is %s\n  %d leaves: %s\n", dir, trusted, len(leaves), leafCounts(leaves))
 		return nil
 	}
-	fs.Usage()
-	return fmt.Errorf("give a proof:// address and a recording, or a frame proof file")
+
+	// A frame proof.
+	b, err := os.ReadFile(others[0])
+	if err != nil {
+		return err
+	}
+	var inc proof.Inclusion
+	if err := json.Unmarshal(b, &inc); err != nil {
+		return fmt.Errorf("%s is not a frame proof: %w", others[0], err)
+	}
+	if err := inc.Verify(); err != nil {
+		return fmt.Errorf("NOT verified: %w", err)
+	}
+	own, _ := proof.Parse(inc.Proof) // Verify parsed it already
+	if trusted != nil && (trusted.Root != own.Root || (trusted.Leaf != "" && trusted.Leaf != own.Leaf)) {
+		return fmt.Errorf("NOT verified: the proof is for %s, not %s", inc.Proof, trusted)
+	}
+	if len(others) == 2 {
+		data, err := os.ReadFile(others[1])
+		if err != nil {
+			return err
+		}
+		if got := fmt.Sprintf("%x", sha256.Sum256(data)); got != inc.SHA256 {
+			return fmt.Errorf("NOT verified: %s has sha256 %s, and the proof is about %s", others[1], got, inc.SHA256)
+		}
+	}
+	word := "verified"
+	if trusted == nil {
+		word = "consistent"
+	}
+	fmt.Printf("%s: %s\n  bytes with sha256 %s are leaf %d of %d (%s)\n", word, inc.Proof, inc.SHA256, inc.Index, inc.Size, inc.Leaf)
+	if len(others) == 2 {
+		fmt.Printf("  %s is those bytes\n", others[1])
+	}
+	if trusted == nil {
+		fmt.Printf("  the root is the one the proof file names; pass the proof:// address you trust to check against it\n")
+	}
+	return nil
 }

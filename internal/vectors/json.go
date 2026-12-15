@@ -60,10 +60,18 @@ func (v Value) Text() string {
 func ParseValue(r io.Reader) (Value, error) {
 	dec := json.NewDecoder(r)
 	dec.UseNumber()
-	return parseValue(dec)
+	return parseValue(dec, 0)
 }
 
-func parseValue(dec *json.Decoder) (Value, error) {
+// maxDepth bounds how deep a value may nest. Wycheproof's files go five
+// deep. Without a bound, a small file of nothing but brackets costs memory
+// and time in the square of its size once it is indented.
+const maxDepth = 64
+
+func parseValue(dec *json.Decoder, depth int) (Value, error) {
+	if depth > maxDepth {
+		return Value{}, fmt.Errorf("nested more than %d deep", maxDepth)
+	}
 	tok, err := dec.Token()
 	if err != nil {
 		return Value{}, err
@@ -82,7 +90,7 @@ func parseValue(dec *json.Decoder) (Value, error) {
 				if !ok {
 					return Value{}, fmt.Errorf("object key is %T, not a string", kt)
 				}
-				val, err := parseValue(dec)
+				val, err := parseValue(dec, depth+1)
 				if err != nil {
 					return Value{}, err
 				}
@@ -93,7 +101,7 @@ func parseValue(dec *json.Decoder) (Value, error) {
 		case '[':
 			v := Value{Kind: Array}
 			for dec.More() {
-				val, err := parseValue(dec)
+				val, err := parseValue(dec, depth+1)
 				if err != nil {
 					return Value{}, err
 				}

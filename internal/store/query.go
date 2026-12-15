@@ -45,6 +45,28 @@ func (d *DB) LoadRvbbit(cfg Rvbbit) error {
 	return nil
 }
 
+// Lockdown narrows what SQL can reach before a query runs. An export is a
+// database, and a database can hold views: one named frames, in a file from
+// someone else, runs whatever SELECT its author wrote as soon as it is
+// queried.
+//
+// Always: no extension is installed or loaded on demand, so a view cannot
+// pull in the one that reads URLs. With full, which is for plain DuckDB
+// without rvbbit: no access to anything outside the attached file, so a view
+// cannot read local files either.
+func (d *DB) Lockdown(full bool) error {
+	stmts := []string{"SET autoinstall_known_extensions = false", "SET autoload_known_extensions = false"}
+	if full {
+		stmts = append(stmts, "SET enable_external_access = false")
+	}
+	for _, s := range stmts {
+		if err := d.Exec(s); err != nil {
+			return fmt.Errorf("%s: %w", s, err)
+		}
+	}
+	return nil
+}
+
 // Result is the rows of a query, as display strings; Raw keeps blobs.
 type Result struct {
 	Columns []string

@@ -97,7 +97,7 @@ func run() error {
 		}
 		defer tracer.Close()
 	}
-	_, err = tea.NewProgram(ui.New(dir, tracer)).Run()
+	_, err = tea.NewProgram(ui.New(dir, tracer).SetMotion(ui.MotionFromEnv())).Run()
 	return err
 }
 
