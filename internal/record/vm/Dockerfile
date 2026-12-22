@@ -6,7 +6,7 @@ COPY . .
 # nostore leaves out DuckDB (cgo): the capture side only needs the TUI.
 RUN CGO_ENABLED=0 go build -tags nostore -o /out/shrimp .
 
-FROM ghcr.io/charmbracelet/vhs:latest@sha256:7aeb3b71e4bb872e0177b6945a622c252ee9ced46b7a0007ede1b96c557799ca
+FROM ghcr.io/charmbracelet/vhs:latest@sha256:fa3ee7d3a83ff04336b62cb9071ba81ad6a8ef3f55942d15b3d3cc40252b961c
 RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends bpftrace \
  && rm -rf /var/lib/apt/lists/*
