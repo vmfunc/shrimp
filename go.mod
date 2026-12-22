@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	charm.land/bubbletea/v2 v2.3.0
 	charm.land/lipgloss/v2 v2.1.1
-	github.com/charmbracelet/x/ansi v0.12.0
+	github.com/charmbracelet/x/ansi v0.12.1
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.40.0
